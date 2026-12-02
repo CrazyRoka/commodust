@@ -64,6 +64,10 @@ impl System {
         self.bus.keyboard_mut().release_key(key);
     }
 
+    pub fn set_restore(&mut self, pressed: bool) {
+        self.bus.set_restore(pressed);
+    }
+
     pub fn load_prg(&mut self, prg: &Prg, autorun: bool) {
         for (idx, value) in prg.data().iter().enumerate() {
             if let Some(addr) = prg.load_address().checked_add(idx as u16) {
@@ -398,5 +402,124 @@ mod tests {
         assert_eq!(sys.bus.ram()[0xFFFF], 0xBB);
         assert_eq!(sys.bus.ram()[0x002D], 0x00);
         assert_eq!(sys.bus.ram()[0x002E], 0x00);
+    }
+
+    #[test]
+    fn restore_triggers_nmi_once_while_held_and_retriggers_after_release() {
+        let mut sys = System::new(VideoStandard::Pal);
+
+        // Map RAM at $E000-$FFFF while keeping I/O at $D000-$DFFF.
+        sys.bus.write(0x0001, 0x35);
+        sys.bus.write(0x0400, 0x00);
+
+        // Main loop at $1000: JMP $1000
+        sys.bus.write(0x1000, 0x4C);
+        sys.bus.write(0x1001, 0x00);
+        sys.bus.write(0x1002, 0x10);
+
+        // NMI handler at $2000: INC $0400; RTI
+        sys.bus.write(0x2000, 0xEE);
+        sys.bus.write(0x2001, 0x00);
+        sys.bus.write(0x2002, 0x04);
+        sys.bus.write(0x2003, 0x40);
+
+        sys.bus.write(0xFFFA, 0x00);
+        sys.bus.write(0xFFFB, 0x20);
+        sys.cpu.set_pc(0x1000);
+
+        // Hold RESTORE: must fire NMI exactly once.
+        sys.set_restore(true);
+        for _ in 0..200 {
+            sys.tick();
+        }
+        assert_eq!(
+            sys.bus.ram()[0x0400],
+            1,
+            "Holding RESTORE must trigger NMI exactly once"
+        );
+
+        // Continuing to hold RESTORE must not retrigger.
+        for _ in 0..200 {
+            sys.tick();
+        }
+        assert_eq!(sys.bus.ram()[0x0400], 1);
+
+        // Release RESTORE, tick, then press again: must fire a second NMI.
+        sys.set_restore(false);
+        for _ in 0..20 {
+            sys.tick();
+        }
+        sys.set_restore(true);
+        for _ in 0..200 {
+            sys.tick();
+        }
+        assert_eq!(
+            sys.bus.ram()[0x0400],
+            2,
+            "Pressing RESTORE again after release must trigger a new NMI"
+        );
+    }
+
+    #[test]
+    fn restore_while_cia2_nmi_active_does_not_retrigger() {
+        let mut sys = System::new(VideoStandard::Pal);
+
+        sys.bus.write(0x0001, 0x35);
+        sys.bus.write(0x0400, 0x00);
+
+        // Main loop at $1000: JMP $1000
+        sys.bus.write(0x1000, 0x4C);
+        sys.bus.write(0x1001, 0x00);
+        sys.bus.write(0x1002, 0x10);
+
+        // NMI handler at $2000: INC $0400; RTI (does NOT acknowledge CIA #2)
+        sys.bus.write(0x2000, 0xEE);
+        sys.bus.write(0x2001, 0x00);
+        sys.bus.write(0x2002, 0x04);
+        sys.bus.write(0x2003, 0x40);
+
+        sys.bus.write(0xFFFA, 0x00);
+        sys.bus.write(0xFFFB, 0x20);
+        sys.cpu.set_pc(0x1000);
+
+        // Trigger CIA #2 Timer A one-shot NMI (stays asserted since handler doesn't read $DD0D).
+        sys.bus.write(0xDD04, 0x04);
+        sys.bus.write(0xDD05, 0x00);
+        sys.bus.write(0xDD0D, 0x81);
+        sys.bus.write(0xDD0E, 0x19);
+
+        for _ in 0..100 {
+            sys.tick();
+        }
+        assert_eq!(sys.bus.ram()[0x0400], 1);
+
+        // Pressing RESTORE while /NMI is already held low by CIA #2 produces no new edge.
+        sys.set_restore(true);
+        for _ in 0..100 {
+            sys.tick();
+        }
+        assert_eq!(
+            sys.bus.ram()[0x0400],
+            1,
+            "RESTORE must not retrigger NMI while CIA #2 is already holding /NMI active"
+        );
+
+        // Acknowledge CIA #2 while RESTORE is still held -> /NMI stays active, no edge yet.
+        let _ = sys.bus.read(0xDD0D);
+        for _ in 0..50 {
+            sys.tick();
+        }
+        assert_eq!(sys.bus.ram()[0x0400], 1);
+
+        // Release RESTORE, tick, then press RESTORE again -> fresh edge fires NMI #2.
+        sys.set_restore(false);
+        for _ in 0..20 {
+            sys.tick();
+        }
+        sys.set_restore(true);
+        for _ in 0..100 {
+            sys.tick();
+        }
+        assert_eq!(sys.bus.ram()[0x0400], 2);
     }
 }

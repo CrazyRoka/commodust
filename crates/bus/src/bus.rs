@@ -40,6 +40,7 @@ pub struct Bus {
     color_ram: [u8; COLOR_RAM_SIZE],
     vic: VicII,
     keyboard: Keyboard,
+    restore: bool,
 }
 
 // TODO: call tod_pulse in CIA!
@@ -64,6 +65,7 @@ impl Bus {
             color_ram: [0; COLOR_RAM_SIZE],
             vic: VicII::new(standard),
             keyboard: Keyboard::new(),
+            restore: false,
         }
     }
 
@@ -150,7 +152,11 @@ impl Bus {
 
     /// True if CIA #2 is asserting NMI.
     pub fn nmi(&self) -> bool {
-        self.cia2.borrow().irq()
+        self.cia2.borrow().irq() || self.restore
+    }
+
+    pub fn set_restore(&mut self, pressed: bool) {
+        self.restore = pressed;
     }
 
     pub fn color_ram_read(&self, addr: u16) -> u8 {
@@ -1651,5 +1657,58 @@ mod tests {
         // Switch to inputs: non-pull-up bits must not keep the output latch's 1s.
         bus.write(0x0000, 0x00);
         assert_eq!(bus.read(0x0001) & 0x28, 0x00);
+    }
+
+    #[test]
+    fn test_restore_asserts_bus_nmi_and_releases() {
+        let mut bus = make_test_bus();
+        assert!(!bus.nmi(), "NMI must be inactive on reset");
+
+        bus.set_restore(true);
+        assert!(bus.nmi(), "Pressing RESTORE must assert NMI");
+
+        bus.set_restore(false);
+        assert!(!bus.nmi(), "Releasing RESTORE must de-assert NMI");
+    }
+
+    #[test]
+    fn test_restore_and_cia2_nmi_are_wired_or() {
+        let mut bus = make_test_bus();
+
+        // Trigger a CIA #2 Timer A NMI.
+        bus.write(0xDD04, 0x01);
+        bus.write(0xDD05, 0x00);
+        bus.write(0xDD0D, 0x81); // Enable Timer A NMI
+        bus.write(0xDD0E, 0x19); // Start + one-shot + force load
+        for _ in 0..4 {
+            bus.tick();
+        }
+        assert!(bus.nmi(), "CIA #2 Timer A must assert NMI");
+
+        // Press RESTORE while CIA #2 NMI is already active, then release RESTORE:
+        // CIA #2 still holds /NMI low.
+        bus.set_restore(true);
+        assert!(bus.nmi());
+        bus.set_restore(false);
+        assert!(
+            bus.nmi(),
+            "Releasing RESTORE must not clear active CIA #2 NMI"
+        );
+
+        // Press RESTORE again, then acknowledge CIA #2 via $DD0D read:
+        // RESTORE still holds /NMI low.
+        bus.set_restore(true);
+        let _ = bus.read(0xDD0D);
+        assert!(
+            bus.nmi(),
+            "Acknowledging CIA #2 must not clear held RESTORE NMI"
+        );
+
+        // Releasing RESTORE now clears /NMI completely.
+        bus.set_restore(false);
+        assert!(
+            !bus.nmi(),
+            "NMI must clear once both CIA #2 and RESTORE are inactive"
+        );
     }
 }
