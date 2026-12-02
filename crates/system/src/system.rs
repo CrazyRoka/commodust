@@ -1,4 +1,4 @@
-use bus::Bus;
+use bus::{Bus, JoystickButton, JoystickPort};
 use cpu::{BusOperation, Mos6510};
 use keyboard::C64Key;
 use vic::VideoStandard;
@@ -66,6 +66,19 @@ impl System {
 
     pub fn set_restore(&mut self, pressed: bool) {
         self.bus.set_restore(pressed);
+    }
+
+    pub fn set_joystick_button(
+        &mut self,
+        port: JoystickPort,
+        button: JoystickButton,
+        pressed: bool,
+    ) {
+        self.bus.set_joystick_button(port, button, pressed);
+    }
+
+    pub fn reset_joysticks(&mut self) {
+        self.bus.reset_joysticks();
     }
 
     pub fn load_prg(&mut self, prg: &Prg, autorun: bool) {
@@ -521,5 +534,44 @@ mod tests {
             sys.tick();
         }
         assert_eq!(sys.bus.ram()[0x0400], 2);
+    }
+
+    #[test]
+    fn joystick_input_is_readable_by_cpu_at_dc00_and_dc01() {
+        let mut sys = System::new(VideoStandard::Pal);
+
+        // Configure CIA #1 ports as inputs.
+        sys.bus.write(0xDC02, 0x00);
+        sys.bus.write(0xDC03, 0x00);
+
+        // Loop at $1000: LDA $DC00; STA $0400; LDA $DC01; STA $0401; JMP $1000
+        let program = [
+            0xAD, 0x00, 0xDC, // LDA $DC00
+            0x8D, 0x00, 0x04, // STA $0400
+            0xAD, 0x01, 0xDC, // LDA $DC01
+            0x8D, 0x01, 0x04, // STA $0401
+            0x4C, 0x00, 0x10, // JMP $1000
+        ];
+        for (i, &byte) in program.iter().enumerate() {
+            sys.bus.write(0x1000 + i as u16, byte);
+        }
+        sys.cpu.set_pc(0x1000);
+
+        sys.set_joystick_button(JoystickPort::Port2, JoystickButton::Up, true);
+        sys.set_joystick_button(JoystickPort::Port2, JoystickButton::Fire, true);
+        sys.set_joystick_button(JoystickPort::Port1, JoystickButton::Right, true);
+
+        for _ in 0..100 {
+            sys.tick();
+        }
+        assert_eq!(sys.bus.ram()[0x0400], 0xFF & !0x01 & !0x10);
+        assert_eq!(sys.bus.ram()[0x0401], 0xFF & !0x08);
+
+        sys.reset_joysticks();
+        for _ in 0..100 {
+            sys.tick();
+        }
+        assert_eq!(sys.bus.ram()[0x0400], 0xFF);
+        assert_eq!(sys.bus.ram()[0x0401], 0xFF);
     }
 }

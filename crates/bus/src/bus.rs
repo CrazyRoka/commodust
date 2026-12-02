@@ -4,6 +4,8 @@ use cia::ComplexInterfaceAdapter;
 use keyboard::Keyboard;
 use vic::{VicII, VideoStandard};
 
+use crate::{Joystick, JoystickButton, JoystickPort};
+
 const COLOR_RAM_SIZE: usize = 0x0400; // 1024 bytes (1K × 4-bit)
 
 const BASIC_ROM_OFFSET: usize = 0x0000; // 8K — maps to CPU $A000–$BFFF
@@ -41,6 +43,8 @@ pub struct Bus {
     vic: VicII,
     keyboard: Keyboard,
     restore: bool,
+    joystick1: Joystick,
+    joystick2: Joystick,
 }
 
 // TODO: call tod_pulse in CIA!
@@ -66,6 +70,8 @@ impl Bus {
             vic: VicII::new(standard),
             keyboard: Keyboard::new(),
             restore: false,
+            joystick1: Joystick::new(),
+            joystick2: Joystick::new(),
         }
     }
 
@@ -114,7 +120,7 @@ impl Bus {
             0xD000..=0xD3FF => self.vic.read((addr & 0x3F) as u8),
             0xD800..=0xDBFF => self.color_ram_read(addr - 0xD800),
             0xDC00..=0xDCFF => {
-                self.handle_keyboard();
+                self.handle_input();
                 self.cia1.borrow_mut().read((addr & 0x0F) as u8)
             }
             0xDD00..=0xDDFF => self.cia2.borrow_mut().read((addr & 0x0F) as u8),
@@ -188,13 +194,31 @@ impl Bus {
         &mut self.keyboard
     }
 
-    fn handle_keyboard(&self) {
-        let driven_columns = self.cia1.borrow().port_b_driven();
-        let row_pins = self.keyboard.scan_rows(driven_columns);
+    pub fn set_joystick_button(
+        &mut self,
+        port: JoystickPort,
+        button: JoystickButton,
+        pressed: bool,
+    ) {
+        let joystick = match port {
+            JoystickPort::Port1 => &mut self.joystick1,
+            JoystickPort::Port2 => &mut self.joystick2,
+        };
+        joystick.set_button(button, pressed);
+    }
+
+    pub fn reset_joysticks(&mut self) {
+        self.joystick1.reset();
+        self.joystick2.reset();
+    }
+
+    fn handle_input(&self) {
+        let driven_columns = self.cia1.borrow().port_b_driven() & self.joystick1.state();
+        let row_pins = self.keyboard.scan_rows(driven_columns) & self.joystick2.state();
         self.cia1.borrow_mut().set_port_a_pins(row_pins);
 
-        let driven_rows = self.cia1.borrow().port_a_driven();
-        let col_pins = self.keyboard.scan_columns(driven_rows);
+        let driven_rows = self.cia1.borrow().port_a_driven() & self.joystick2.state();
+        let col_pins = self.keyboard.scan_columns(driven_rows) & self.joystick1.state();
         self.cia1.borrow_mut().set_port_b_pins(col_pins);
     }
 }
@@ -1710,5 +1734,152 @@ mod tests {
             !bus.nmi(),
             "NMI must clear once both CIA #2 and RESTORE are inactive"
         );
+    }
+
+    #[test]
+    fn test_joystick_port2_reads_on_cia1_port_a_dc00() {
+        let mut bus = make_test_bus();
+
+        // Standard C64 games read $DC00 with either DDRA=$00 (input) or DDRA=$FF, PRA=$FF (Kernal default).
+        for (ddra, pra) in [(0x00u8, 0x00u8), (0xFFu8, 0xFFu8)] {
+            bus.write(0xDC02, ddra);
+            bus.write(0xDC00, pra);
+            bus.write(0xDC03, 0x00);
+
+            assert_eq!(bus.read(0xDC00), 0xFF);
+            assert_eq!(bus.read(0xDC01), 0xFF);
+
+            let cases = [
+                (JoystickButton::Up, 1u8 << 0),
+                (JoystickButton::Down, 1u8 << 1),
+                (JoystickButton::Left, 1u8 << 2),
+                (JoystickButton::Right, 1u8 << 3),
+                (JoystickButton::Fire, 1u8 << 4),
+            ];
+
+            for (button, bit) in cases {
+                bus.set_joystick_button(JoystickPort::Port2, button, true);
+                assert_eq!(
+                    bus.read(0xDC00),
+                    0xFF & !bit,
+                    "Port 2 {button:?} must pull bit 0x{bit:02X} low on $DC00 (DDRA=${ddra:02X})"
+                );
+                assert_eq!(
+                    bus.read(0xDC01),
+                    0xFF,
+                    "Port 2 {button:?} must not affect Port 1 ($DC01) when no keys are pressed"
+                );
+                bus.set_joystick_button(JoystickPort::Port2, button, false);
+            }
+        }
+    }
+
+    #[test]
+    fn test_joystick_port1_reads_on_cia1_port_b_dc01() {
+        let mut bus = make_test_bus();
+
+        for (ddrb, prb) in [(0x00u8, 0x00u8), (0xFFu8, 0xFFu8)] {
+            bus.write(0xDC02, 0x00);
+            bus.write(0xDC03, ddrb);
+            bus.write(0xDC01, prb);
+
+            let cases = [
+                (JoystickButton::Up, 1u8 << 0),
+                (JoystickButton::Down, 1u8 << 1),
+                (JoystickButton::Left, 1u8 << 2),
+                (JoystickButton::Right, 1u8 << 3),
+                (JoystickButton::Fire, 1u8 << 4),
+            ];
+
+            for (button, bit) in cases {
+                bus.set_joystick_button(JoystickPort::Port1, button, true);
+                assert_eq!(
+                    bus.read(0xDC01),
+                    0xFF & !bit,
+                    "Port 1 {button:?} must pull bit 0x{bit:02X} low on $DC01 (DDRB=${ddrb:02X})"
+                );
+                assert_eq!(
+                    bus.read(0xDC00),
+                    0xFF,
+                    "Port 1 {button:?} must not affect Port 2 ($DC00) when no keys are pressed"
+                );
+                bus.set_joystick_button(JoystickPort::Port1, button, false);
+            }
+        }
+    }
+
+    #[test]
+    fn test_joystick_wired_and_with_cia_driven_low_pins() {
+        let mut bus = make_test_bus();
+
+        // CIA #1 actively drives Port A bit 0 low ($FE).
+        bus.write(0xDC02, 0xFF);
+        bus.write(0xDC00, 0xFE);
+
+        // Even with Joystick 2 Up released, bit 0 stays 0; pressing Fire also clears bit 4.
+        bus.set_joystick_button(JoystickPort::Port2, JoystickButton::Fire, true);
+        assert_eq!(bus.read(0xDC00), 0xFE & !0x10);
+    }
+
+    #[test]
+    fn test_joystick_and_keyboard_wired_and_without_clobbering() {
+        use keyboard::C64Key;
+
+        let mut bus = make_test_bus();
+
+        // Kernal scan config: Port A = output (driving rows), Port B = input (reading columns).
+        bus.write(0xDC02, 0xFF);
+        bus.write(0xDC03, 0x00);
+
+        // Space is at Row 7, Col 4. Select Row 7 ($7F) and press both Space and Joystick 1 Up (bit 0).
+        bus.write(0xDC00, 0x7F);
+        bus.keyboard_mut().press_key(&C64Key::Space);
+        bus.set_joystick_button(JoystickPort::Port1, JoystickButton::Up, true);
+
+        // Both Col 4 (Space, 0x10) and Bit 0 (Joy1 Up, 0x01) must be low simultaneously.
+        assert_eq!(bus.read(0xDC01), 0xFF & !0x10 & !0x01);
+
+        // Releasing Space keeps Joy1 Up low.
+        bus.keyboard_mut().release_key(&C64Key::Space);
+        assert_eq!(bus.read(0xDC01), 0xFF & !0x01);
+    }
+
+    #[test]
+    fn test_joystick_cross_couples_through_pressed_keyboard_key() {
+        use keyboard::C64Key;
+
+        let mut bus = make_test_bus();
+
+        // Both ports floating high (inputs).
+        bus.write(0xDC02, 0x00);
+        bus.write(0xDC03, 0x00);
+
+        // Del sits at (Row 0, Col 0). Grounding Port A bit 0 via Joystick 2 Up
+        // couples through the closed Del switch to pull Port B bit 0 low as well.
+        bus.keyboard_mut().press_key(&C64Key::Del);
+        bus.set_joystick_button(JoystickPort::Port2, JoystickButton::Up, true);
+
+        assert_eq!(bus.read(0xDC00), 0xFE);
+        assert_eq!(
+            bus.read(0xDC01),
+            0xFE,
+            "Joystick Port 2 grounding Row 0 must couple through pressed Del key to Port B Col 0"
+        );
+    }
+
+    #[test]
+    fn test_reset_joysticks_releases_both_ports() {
+        let mut bus = make_test_bus();
+        bus.write(0xDC02, 0x00);
+        bus.write(0xDC03, 0x00);
+
+        bus.set_joystick_button(JoystickPort::Port1, JoystickButton::Fire, true);
+        bus.set_joystick_button(JoystickPort::Port2, JoystickButton::Left, true);
+        assert_eq!(bus.read(0xDC01), 0xEF);
+        assert_eq!(bus.read(0xDC00), 0xFB);
+
+        bus.reset_joysticks();
+        assert_eq!(bus.read(0xDC00), 0xFF);
+        assert_eq!(bus.read(0xDC01), 0xFF);
     }
 }

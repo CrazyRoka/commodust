@@ -21,7 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use system::{Prg, System};
+use system::{JoystickButton, JoystickPort, Prg, System};
 use vic::VideoStandard;
 
 use crate::input::KeyboardMapper;
@@ -38,6 +38,33 @@ impl Display for MachineModel {
             Self::Pal => "C64 PAL (50Hz)",
             Self::Ntsc => "C64 NTSC (60Hz)",
         })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JoystickMode {
+    Off,
+    Port1,
+    Port2,
+}
+
+impl Display for JoystickMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Off => "Off",
+            Self::Port1 => "Port 1",
+            Self::Port2 => "Port 2",
+        })
+    }
+}
+
+impl JoystickMode {
+    fn port(&self) -> Option<JoystickPort> {
+        match self {
+            Self::Off => None,
+            Self::Port1 => Some(JoystickPort::Port1),
+            Self::Port2 => Some(JoystickPort::Port2),
+        }
     }
 }
 
@@ -98,6 +125,8 @@ enum EmuCommand {
     Restart,
     ToggleFpsLimit,
     SetModel(MachineModel),
+    JoystickButton(JoystickPort, JoystickButton, bool),
+    ResetJoysticks,
     KeyDown(C64Key),
     KeyUp(C64Key),
     Restore(bool),
@@ -113,6 +142,7 @@ struct EmulatorApp {
     filter_method: FilterMethod,
     selected_model: MachineModel,
     keyboard_mapper: KeyboardMapper,
+    joystick_mode: JoystickMode,
 }
 
 #[derive(Debug, Clone)]
@@ -121,6 +151,7 @@ enum Message {
     LoadPrgPressed,
     PrgLoaded(Option<PathBuf>),
     ModelSelected(MachineModel),
+    JoystickModeSelected(JoystickMode),
     RestartPressed,
     ToggleFpsPressed,
     ToggleFilterMethod,
@@ -151,6 +182,7 @@ impl EmulatorApp {
                 filter_method: FilterMethod::Nearest,
                 selected_model: MachineModel::Pal,
                 keyboard_mapper: KeyboardMapper::new(),
+                joystick_mode: JoystickMode::Off,
             },
             Command::none(),
         )
@@ -186,6 +218,12 @@ impl EmulatorApp {
                         if code == Code::F12 {
                             self.unlimited_fps = !self.unlimited_fps;
                             let _ = self.command_tx.send(EmuCommand::ToggleFpsLimit);
+                        } else if let (Some(port), Some(button)) =
+                            (self.joystick_mode.port(), map_joystick_button(code))
+                        {
+                            let _ = self
+                                .command_tx
+                                .send(EmuCommand::JoystickButton(port, button, true));
                         } else {
                             match self.keyboard_mapper.handle_key_pressed(code) {
                                 input::KeyboardEvent::None => {}
@@ -205,7 +243,14 @@ impl EmulatorApp {
                 }
                 keyboard::Event::KeyReleased { physical_key, .. } => {
                     if let Physical::Code(code) = physical_key {
-                        if code != Code::F12 {
+                        if code == Code::F12 {
+                        } else if let (Some(port), Some(button)) =
+                            (self.joystick_mode.port(), map_joystick_button(code))
+                        {
+                            let _ = self
+                                .command_tx
+                                .send(EmuCommand::JoystickButton(port, button, false));
+                        } else {
                             match self.keyboard_mapper.handle_key_released(code) {
                                 input::KeyboardEvent::None => {}
                                 input::KeyboardEvent::Restore => {
@@ -240,6 +285,10 @@ impl EmulatorApp {
                 let _ = self.command_tx.send(EmuCommand::LoadPrg(path));
             }
             Message::PrgLoaded(None) => {}
+            Message::JoystickModeSelected(joystick_mode) => {
+                self.joystick_mode = joystick_mode.clone();
+                let _ = self.command_tx.send(EmuCommand::ResetJoysticks);
+            }
 
             _ => {}
         }
@@ -266,6 +315,13 @@ impl EmulatorApp {
                 vec![MachineModel::Pal, MachineModel::Ntsc],
                 Some(self.selected_model.clone()),
                 Message::ModelSelected
+            )
+            .width(Length::Fill),
+            text("Joystick Mode:"),
+            pick_list(
+                vec![JoystickMode::Off, JoystickMode::Port1, JoystickMode::Port2],
+                Some(self.joystick_mode.clone()),
+                Message::JoystickModeSelected,
             )
             .width(Length::Fill),
             Space::new().height(Length::Fixed(20.0)),
@@ -376,6 +432,9 @@ fn run_emulator_thread(
                         MachineModel::Ntsc => VideoStandard::Ntsc,
                     });
                 }
+                EmuCommand::ResetJoysticks => {
+                    system.reset_joysticks();
+                }
                 EmuCommand::KeyDown(code) => {
                     system.press_key(&code);
                 }
@@ -384,6 +443,9 @@ fn run_emulator_thread(
                 }
                 EmuCommand::Restore(pressed) => {
                     system.set_restore(pressed);
+                }
+                EmuCommand::JoystickButton(port, button, pressed) => {
+                    system.set_joystick_button(port, button, pressed);
                 }
             }
         }
@@ -453,5 +515,16 @@ fn run_emulator_thread(
         } else {
             last_frame_time = Instant::now();
         }
+    }
+}
+
+fn map_joystick_button(code: Code) -> Option<JoystickButton> {
+    match code {
+        Code::ArrowLeft => Some(JoystickButton::Left),
+        Code::ArrowRight => Some(JoystickButton::Right),
+        Code::ArrowUp => Some(JoystickButton::Up),
+        Code::ArrowDown => Some(JoystickButton::Down),
+        Code::Space | Code::ControlLeft | Code::ControlRight => Some(JoystickButton::Fire),
+        _ => None,
     }
 }
