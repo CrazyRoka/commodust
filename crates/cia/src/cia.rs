@@ -446,11 +446,11 @@ mod tests {
         assert_eq!(rd(&mut c, TA_HI), 0xFF);
         assert_eq!(rd(&mut c, TB_LO), 0xFF);
         assert_eq!(rd(&mut c, TB_HI), 0xFF);
-        // TOD: 0:00:00.0, stopped
+        // TOD: 1:00:00.0 AM, stopped
         assert_eq!(rd(&mut c, TOD_10THS), 0x00);
         assert_eq!(rd(&mut c, TOD_SECS), 0x00);
         assert_eq!(rd(&mut c, TOD_MINS), 0x00);
-        assert_eq!(rd(&mut c, TOD_HOURS), 0x00);
+        assert_eq!(rd(&mut c, TOD_HOURS), 0x01);
         // SDR: last-written model, nothing written yet
         assert_eq!(rd(&mut c, SDR), 0x00);
         // ICR: no flags, line released
@@ -1034,13 +1034,13 @@ mod tests {
     fn tod_alarm_fires_icr_bit_2_when_the_clock_passes_it() {
         let mut c = cia();
         wr(&mut c, CRB, 0x80); // TOD writes now target the ALARM
-        wr(&mut c, TOD_HOURS, 0x00);
+        wr(&mut c, TOD_HOURS, 0x01);
         wr(&mut c, TOD_MINS, 0x00);
         wr(&mut c, TOD_SECS, 0x00);
-        wr(&mut c, TOD_10THS, 0x03); // alarm: 0:00:00.3
+        wr(&mut c, TOD_10THS, 0x03); // alarm: 1:00:00.3
         wr(&mut c, CRB, 0x00); // back to the clock
         wr(&mut c, ICR, ICR_MASK_SET | ICR_TOD);
-        wr(&mut c, TOD_10THS, 0x00); // start the clock at 0:00:00.0
+        wr(&mut c, TOD_10THS, 0x00); // start the clock at 1:00:00.0
         assert!(!c.irq());
         for _ in 0..14 {
             c.tod_pulse(); // 0:00:00.2

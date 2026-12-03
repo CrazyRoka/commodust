@@ -45,9 +45,11 @@ pub struct Bus {
     restore: bool,
     joystick1: Joystick,
     joystick2: Joystick,
+    tod_accum: u32,
+    tod_hz: u32,
+    cpu_hz: u32,
 }
 
-// TODO: call tod_pulse in CIA!
 impl Bus {
     pub fn new(rom: &[u8], standard: VideoStandard) -> Self {
         assert_eq!(
@@ -59,6 +61,12 @@ impl Bus {
 
         let mut new_rom = [0; ROM_SIZE];
         new_rom.copy_from_slice(rom);
+
+        let (tod_hz, cpu_hz) = match standard {
+            VideoStandard::Pal => (50, 985_248),
+            VideoStandard::Ntsc => (60, 1_022_727),
+        };
+
         Self {
             ram: [0; RAM_SIZE],
             rom: new_rom,
@@ -72,6 +80,9 @@ impl Bus {
             restore: false,
             joystick1: Joystick::new(),
             joystick2: Joystick::new(),
+            tod_accum: 0,
+            tod_hz,
+            cpu_hz,
         }
     }
 
@@ -149,6 +160,13 @@ impl Bus {
 
         self.cia1.borrow_mut().tick();
         self.cia2.borrow_mut().tick();
+
+        self.tod_accum += self.tod_hz;
+        if self.tod_accum >= self.cpu_hz {
+            self.tod_accum -= self.cpu_hz;
+            self.cia1.borrow_mut().tod_pulse();
+            self.cia2.borrow_mut().tod_pulse();
+        }
     }
 
     /// True if CIA #1 is asserting IRQ.
@@ -1881,5 +1899,131 @@ mod tests {
         bus.reset_joysticks();
         assert_eq!(bus.read(0xDC00), 0xFF);
         assert_eq!(bus.read(0xDC01), 0xFF);
+    }
+
+    fn make_test_bus_with_standard(standard: VideoStandard) -> Bus {
+        let mut rom = [0u8; ROM_SIZE];
+        for i in 0..BASIC_ROM_SIZE {
+            rom[BASIC_ROM_OFFSET + i] = ((i & 0xFF) as u8) ^ 0xA0;
+        }
+        for i in 0..KERNAL_ROM_SIZE {
+            rom[KERNAL_ROM_OFFSET + i] = ((i & 0xFF) as u8) ^ 0xE0;
+        }
+        for i in 0..CHAR_ROM_SIZE {
+            rom[CHAR_ROM_OFFSET + i] = ((i & 0xFF) as u8) ^ 0xD0;
+        }
+        Bus::new(&rom, standard)
+    }
+
+    #[test]
+    fn test_bus_tod_pal_advances_both_cias_one_second_in_985248_cycles() {
+        let mut bus = make_test_bus_with_standard(VideoStandard::Pal);
+
+        // Configure both CIAs for 50 Hz TOD (CRA bit 7 = 1) and nudge tenths ($xC08 = 0) to start.
+        bus.write(0xDC0E, 0x80);
+        bus.write(0xDD0E, 0x80);
+        bus.write(0xDC08, 0x00);
+        bus.write(0xDD08, 0x00);
+
+        for _ in 0..985_248 {
+            bus.tick();
+        }
+
+        // Read hours first (latches), then seconds and tenths (unlatches).
+        assert_eq!(bus.read(0xDC0B), 0x01);
+        assert_eq!(
+            bus.read(0xDC09),
+            0x01,
+            "CIA #1 PAL TOD must advance 1.0s in 985,248 cycles"
+        );
+        assert_eq!(bus.read(0xDC08), 0x00);
+
+        assert_eq!(bus.read(0xDD0B), 0x01);
+        assert_eq!(
+            bus.read(0xDD09),
+            0x01,
+            "CIA #2 PAL TOD must advance 1.0s in 985,248 cycles"
+        );
+        assert_eq!(bus.read(0xDD08), 0x00);
+    }
+
+    #[test]
+    fn test_bus_tod_ntsc_advances_both_cias_one_second_in_1022727_cycles() {
+        let mut bus = make_test_bus_with_standard(VideoStandard::Ntsc);
+
+        // Configure both CIAs for 60 Hz TOD (CRA bit 7 = 0) and nudge tenths to start.
+        bus.write(0xDC0E, 0x00);
+        bus.write(0xDD0E, 0x00);
+        bus.write(0xDC08, 0x00);
+        bus.write(0xDD08, 0x00);
+
+        for _ in 0..1_022_727 {
+            bus.tick();
+        }
+
+        assert_eq!(bus.read(0xDC0B), 0x01);
+        assert_eq!(
+            bus.read(0xDC09),
+            0x01,
+            "CIA #1 NTSC TOD must advance 1.0s in 1,022,727 cycles"
+        );
+        assert_eq!(bus.read(0xDC08), 0x00);
+
+        assert_eq!(bus.read(0xDD0B), 0x01);
+        assert_eq!(
+            bus.read(0xDD09),
+            0x01,
+            "CIA #2 NTSC TOD must advance 1.0s in 1,022,727 cycles"
+        );
+        assert_eq!(bus.read(0xDD08), 0x00);
+    }
+
+    #[test]
+    fn test_bus_cia1_tod_alarm_asserts_bus_irq() {
+        let mut bus = make_test_bus_with_standard(VideoStandard::Pal);
+
+        // Program CIA #1 alarm to 1:00:00.1 AM (CRB bit 7 = 1 selects alarm bank).
+        bus.write(0xDC0F, 0x80);
+        bus.write(0xDC0B, 0x01);
+        bus.write(0xDC0A, 0x00);
+        bus.write(0xDC09, 0x00);
+        bus.write(0xDC08, 0x01);
+        bus.write(0xDC0F, 0x00); // back to clock bank
+
+        // Enable TOD alarm IRQ (ICR bit 2 = 0x04, set bit 7 = 0x80) and start clock (50 Hz).
+        bus.write(0xDC0D, 0x84);
+        bus.write(0xDC0E, 0x80);
+        bus.write(0xDC08, 0x00);
+
+        assert!(!bus.irq());
+        // 1 tenth of a second = 5 PAL mains cycles (~98,525 φ2 cycles).
+        for _ in 0..100_000 {
+            bus.tick();
+        }
+        assert!(bus.irq(), "CIA #1 TOD alarm match must assert bus.irq()");
+    }
+
+    #[test]
+    fn test_bus_cia2_tod_alarm_asserts_bus_nmi() {
+        let mut bus = make_test_bus_with_standard(VideoStandard::Pal);
+
+        // Program CIA #2 alarm to 1:00:00.1 AM.
+        bus.write(0xDD0F, 0x80);
+        bus.write(0xDD0B, 0x01);
+        bus.write(0xDD0A, 0x00);
+        bus.write(0xDD09, 0x00);
+        bus.write(0xDD08, 0x01);
+        bus.write(0xDD0F, 0x00);
+
+        // Enable TOD alarm NMI and start clock (50 Hz).
+        bus.write(0xDD0D, 0x84);
+        bus.write(0xDD0E, 0x80);
+        bus.write(0xDD08, 0x00);
+
+        assert!(!bus.nmi());
+        for _ in 0..100_000 {
+            bus.tick();
+        }
+        assert!(bus.nmi(), "CIA #2 TOD alarm match must assert bus.nmi()");
     }
 }

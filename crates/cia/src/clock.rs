@@ -11,6 +11,15 @@ struct Registers {
     hours: u8,
 }
 
+impl Registers {
+    fn new() -> Self {
+        Self {
+            hours: 1,
+            ..Self::default()
+        }
+    }
+}
+
 /// Which register bank read/write address — CRB bit 7 of the owning CIA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClockMode {
@@ -56,7 +65,7 @@ impl Clock {
     pub fn new() -> Self {
         Self {
             alarm: Registers::default(),
-            registers: Registers::default(),
+            registers: Registers::new(),
             latch: None,
             mode: ClockMode::Clock,
             frequency: Frequency::F50,
@@ -370,11 +379,11 @@ mod tests {
         assert_eq!(c.mode(), ClockMode::Clock);
         assert_eq!(c.frequency(), Frequency::F50);
         assert!(!c.alarm_pending());
-        assert_eq!(read_time(&mut c), (0x00, 0x00, 0x00, 0x00));
+        assert_eq!(read_time(&mut c), (0x01, 0x00, 0x00, 0x00));
 
         // and it stays frozen until nudged:
         tick_tenths(&mut c, 50);
-        assert_eq!(read_time(&mut c), (0x00, 0x00, 0x00, 0x00));
+        assert_eq!(read_time(&mut c), (0x01, 0x00, 0x00, 0x00));
     }
 
     // ---------------------------------------------------------------------
@@ -896,9 +905,9 @@ mod tests {
         let mut c = Clock::new();
         c.write(Clock::TENTHS, 0x00);
         assert!(c.running());
-        assert_eq!(read_time(&mut c), (0x00, 0x00, 0x00, 0x00));
-        tick_tenths(&mut c, 3_600 * 10); // one hour
         assert_eq!(read_time(&mut c), (0x01, 0x00, 0x00, 0x00));
+        tick_tenths(&mut c, 3_600 * 10); // one hour
+        assert_eq!(read_time(&mut c), (0x02, 0x00, 0x00, 0x00));
     }
 
     #[test]

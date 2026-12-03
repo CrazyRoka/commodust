@@ -1,4 +1,5 @@
 mod input;
+mod pacer;
 
 use ::keyboard::C64Key;
 use iced::{
@@ -24,7 +25,10 @@ use std::{
 use system::{JoystickButton, JoystickPort, Prg, System};
 use vic::VideoStandard;
 
-use crate::input::KeyboardMapper;
+use crate::{
+    input::KeyboardMapper,
+    pacer::{FramePacer, NTSC_FRAME_DURATION, PAL_FRAME_DURATION},
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MachineModel {
@@ -405,7 +409,13 @@ fn run_emulator_thread(
     let mut unlimited_fps = false;
     let mut frame_count = 0;
     let mut last_fps_update = Instant::now();
-    let mut last_frame_time = Instant::now();
+    let mut pacer = FramePacer::new(
+        Instant::now(),
+        match model {
+            MachineModel::Pal => PAL_FRAME_DURATION,
+            MachineModel::Ntsc => NTSC_FRAME_DURATION,
+        },
+    );
 
     loop {
         // Handle UI Commands
@@ -423,14 +433,25 @@ fn run_emulator_thread(
                         MachineModel::Pal => VideoStandard::Pal,
                         MachineModel::Ntsc => VideoStandard::Ntsc,
                     });
+                    pacer.reset(Instant::now());
                 }
-                EmuCommand::ToggleFpsLimit => unlimited_fps = !unlimited_fps,
+                EmuCommand::ToggleFpsLimit => {
+                    unlimited_fps = !unlimited_fps;
+                    pacer.reset(Instant::now());
+                }
                 EmuCommand::SetModel(m) => {
                     model = m;
                     system = System::new(match model {
                         MachineModel::Pal => VideoStandard::Pal,
                         MachineModel::Ntsc => VideoStandard::Ntsc,
                     });
+                    pacer.set_frame_duration(
+                        Instant::now(),
+                        match model {
+                            MachineModel::Pal => PAL_FRAME_DURATION,
+                            MachineModel::Ntsc => NTSC_FRAME_DURATION,
+                        },
+                    );
                 }
                 EmuCommand::ResetJoysticks => {
                     system.reset_joysticks();
@@ -503,17 +524,9 @@ fn run_emulator_thread(
 
         // Throttle to 50Hz (PAL: 20ms) or 60Hz (NTSC: 16.6ms)
         if !unlimited_fps {
-            let target_frame_time = match model {
-                MachineModel::Pal => Duration::from_millis(20),
-                MachineModel::Ntsc => Duration::from_millis(16),
-            };
-            let time_taken = last_frame_time.elapsed();
-            if time_taken < target_frame_time {
-                std::thread::sleep(target_frame_time - time_taken);
+            if let Some(duration) = pacer.next_sleep(Instant::now()) {
+                std::thread::sleep(duration);
             }
-            last_frame_time = Instant::now();
-        } else {
-            last_frame_time = Instant::now();
         }
     }
 }
