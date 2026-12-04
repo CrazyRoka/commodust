@@ -1,3 +1,5 @@
+use std::array;
+
 use crate::{
     VideoStandard,
     address_generator::{Address, AddressGenerator},
@@ -5,6 +7,7 @@ use crate::{
     raster::RasterBeam,
     registers::Registers,
     sequencer::Sequencer,
+    sprite::Sprite,
 };
 
 /// First cycle of the video-matrix (c-access) fetch phase on bad lines.
@@ -24,6 +27,8 @@ pub struct VicII {
     address_generator: AddressGenerator,
     framebuffer: Box<[u8]>,
     frame_ready: bool,
+    sprites: [Sprite; 8],
+    fg_line: [bool; 520],
 }
 
 impl VicII {
@@ -38,6 +43,8 @@ impl VicII {
             address_generator: AddressGenerator::new(),
             framebuffer: vec![0; height * width].into_boxed_slice(),
             frame_ready: false,
+            sprites: array::from_fn(|_| Sprite::new()),
+            fg_line: [false; 520],
         }
     }
 
@@ -54,6 +61,51 @@ impl VicII {
         );
 
         self.address_generator.set_bank(vic_bank);
+
+        if cycle == 0 {
+            self.fg_line.fill(false);
+        }
+
+        if cycle == 15 {
+            for sprite in &mut self.sprites {
+                sprite.advance_mc_base();
+            }
+        }
+
+        if cycle == 55 {
+            for (idx, sprite) in &mut self.sprites.iter_mut().enumerate() {
+                sprite.eval_y_expansion_and_dma_start(
+                    self.registers.sprite_enabled(idx),
+                    self.registers.sprite_y(idx),
+                    line,
+                    self.registers.sprite_y_expand(idx),
+                );
+            }
+        }
+
+        if cycle == 58 {
+            for (idx, sprite) in &mut self.sprites.iter_mut().enumerate() {
+                sprite.prepare_display(self.registers.sprite_y(idx), line);
+                if sprite.is_dma_active() {
+                    let sprite_ptr = match self
+                        .address_generator
+                        .convert_address(self.registers.video_matrix_base() + 0x03F8 + idx as u16)
+                    {
+                        Address::CharacterRom(addr) => char_rom[addr as usize],
+                        Address::Ram(addr) => ram[addr as usize],
+                    };
+                    let bytes: [u8; 3] = array::from_fn(|k| {
+                        match self.address_generator.convert_address(
+                            sprite_ptr as u16 * 64 + ((sprite.mc() as u16 + k as u16) & 63),
+                        ) {
+                            Address::CharacterRom(addr) => char_rom[addr as usize],
+                            Address::Ram(addr) => ram[addr as usize],
+                        }
+                    });
+                    sprite.load_row_bytes(bytes);
+                }
+            }
+        }
 
         // TODO: can we use sequencer is c access method?
         if (C_ACCESS_FIRST_CYCLE..=C_ACCESS_LAST_CYCLE).contains(&cycle)
@@ -102,11 +154,13 @@ impl VicII {
                     };
                     let background = self.registers.background_colors(0);
                     for idx in 0..8 {
-                        self.framebuffer[dest + idx as usize] = if (0x80 >> idx) & glyph != 0 {
-                            color & 0x0F
-                        } else {
-                            background
-                        };
+                        let x = cycle as usize * 8 + self.registers.xscroll() as usize + idx;
+                        (self.framebuffer[dest + idx as usize], self.fg_line[x]) =
+                            if (0x80 >> idx) & glyph != 0 {
+                                (color & 0x0F, true)
+                            } else {
+                                (background, false)
+                            };
                     }
                 }
                 (false, true, false) => {
@@ -121,25 +175,30 @@ impl VicII {
 
                     if color & 0x08 != 0 {
                         for pair in 0..4 {
-                            let result = match (glyph >> (6 - pair * 2)) & 0b11 {
-                                0b00 => self.registers.background_colors(0),
-                                0b01 => self.registers.background_colors(1),
-                                0b10 => self.registers.background_colors(2),
-                                0b11 => color & 0x07,
+                            let (result, fg) = match (glyph >> (6 - pair * 2)) & 0b11 {
+                                0b00 => (self.registers.background_colors(0), false),
+                                0b01 => (self.registers.background_colors(1), false),
+                                0b10 => (self.registers.background_colors(2), true),
+                                0b11 => (color & 0x07, true),
                                 _ => unreachable!("It's impossible to reach this branch"),
                             };
                             for idx in (pair * 2)..=(pair * 2 + 1) {
+                                let x =
+                                    cycle as usize * 8 + self.registers.xscroll() as usize + idx;
                                 self.framebuffer[dest + idx as usize] = result;
+                                self.fg_line[x] = fg;
                             }
                         }
                     } else {
                         let background = self.registers.background_colors(0);
                         for idx in 0..8 {
-                            self.framebuffer[dest + idx as usize] = if (0x80 >> idx) & glyph != 0 {
-                                color & 0x07
-                            } else {
-                                background
-                            };
+                            let x = cycle as usize * 8 + self.registers.xscroll() as usize + idx;
+                            (self.framebuffer[dest + idx as usize], self.fg_line[x]) =
+                                if (0x80 >> idx) & glyph != 0 {
+                                    (color & 0x07, true)
+                                } else {
+                                    (background, false)
+                                };
                         }
                     }
                 }
@@ -156,11 +215,13 @@ impl VicII {
                         .registers
                         .background_colors((char_code >> 6) as usize & 0x03);
                     for idx in 0..8 {
-                        self.framebuffer[dest + idx as usize] = if (0x80 >> idx) & glyph != 0 {
-                            color & 0x0F
-                        } else {
-                            background
-                        };
+                        let x = cycle as usize * 8 + self.registers.xscroll() as usize + idx;
+                        (self.framebuffer[dest + idx as usize], self.fg_line[x]) =
+                            if (0x80 >> idx) & glyph != 0 {
+                                (color & 0x0F, true)
+                            } else {
+                                (background, false)
+                            };
                     }
                 }
                 (true, false, false) => {
@@ -173,11 +234,13 @@ impl VicII {
                         Address::Ram(addr) => ram[addr as usize],
                     };
                     for idx in 0..8 {
-                        self.framebuffer[dest + idx as usize] = if (0x80 >> idx) & glyph != 0 {
-                            (char_code >> 4) & 0x0F
-                        } else {
-                            char_code & 0x0F
-                        };
+                        let x = cycle as usize * 8 + self.registers.xscroll() as usize + idx;
+                        (self.framebuffer[dest + idx as usize], self.fg_line[x]) =
+                            if (0x80 >> idx) & glyph != 0 {
+                                ((char_code >> 4) & 0x0F, true)
+                            } else {
+                                (char_code & 0x0F, false)
+                            };
                     }
                 }
                 (true, true, false) => {
@@ -191,15 +254,17 @@ impl VicII {
                     };
 
                     for pair in 0..4 {
-                        let result = match (glyph >> (6 - pair * 2)) & 0b11 {
-                            0b00 => self.registers.background_colors(0),
-                            0b01 => (char_code >> 4) & 0x0F,
-                            0b10 => char_code & 0x0F,
-                            0b11 => color & 0x0F,
+                        let (result, fg) = match (glyph >> (6 - pair * 2)) & 0b11 {
+                            0b00 => (self.registers.background_colors(0), false),
+                            0b01 => ((char_code >> 4) & 0x0F, false),
+                            0b10 => (char_code & 0x0F, true),
+                            0b11 => (color & 0x0F, true),
                             _ => unreachable!("It's impossible to reach this branch"),
                         };
                         for idx in (pair * 2)..=(pair * 2 + 1) {
+                            let x = cycle as usize * 8 + self.registers.xscroll() as usize + idx;
                             self.framebuffer[dest + idx as usize] = result;
+                            self.fg_line[x] = fg;
                         }
                     }
                 }
@@ -210,6 +275,46 @@ impl VicII {
         } else {
             let range = dest..(dest + 8).min(self.framebuffer.len());
             self.framebuffer[range].fill(self.registers.background_colors(0));
+        }
+
+        if self.sprites.iter().any(|s| s.is_display_active()) {
+            let line_width = self.raster.standard().cycles_per_line() as usize * 8;
+            for p in 0..8 {
+                let fb_x = cycle as usize * 8 + p;
+                let vic_x = if fb_x >= 104 {
+                    fb_x - 104
+                } else {
+                    fb_x + (line_width - 104)
+                } as u16;
+                let mut opaque_mask = 0u8;
+
+                for (idx, sprite) in self.sprites.iter_mut().enumerate() {
+                    if let Some(color) = sprite.clock_pixel(
+                        vic_x,
+                        self.registers.sprite_x(idx),
+                        self.registers.sprite_x_expand(idx),
+                        self.registers.sprite_multicolor(idx),
+                        self.registers.sprite_colors(idx),
+                        self.registers.sprite_multicolor_0(),
+                        self.registers.sprite_multicolor_1(),
+                    ) {
+                        opaque_mask |= 1 << idx;
+
+                        if opaque_mask.count_ones() == 1
+                            && !(self.registers.sprite_behind_bg(idx) && self.fg_line[fb_x])
+                        {
+                            self.framebuffer[offset + p] = color;
+                        }
+                    }
+                }
+
+                if opaque_mask.count_ones() >= 2 {
+                    self.registers.set_sprite_sprite_collision(opaque_mask);
+                }
+                if opaque_mask != 0 && self.fg_line[fb_x] {
+                    self.registers.set_sprite_bg_collision(opaque_mask);
+                }
+            }
         }
 
         if self.border_unit.is_border_active() {
@@ -2474,5 +2579,376 @@ mod tests {
         assert_eq!(fb[l51 + 131], 2);
         // Pixels 132..136 are cell BG (Yellow = 7)
         assert_eq!(&fb[l51 + 132..l51 + 136], &[7, 7, 7, 7]);
+    }
+
+    // =========================================================================
+    // STAGE 2: VIC-II SPRITE INTEGRATION TESTS
+    // =========================================================================
+
+    #[test]
+    fn sprite_renders_hires_at_exact_screen_coordinates_24_50() {
+        let mut h = TestHarness::new();
+        h.vic.write(0x20, 14); // Border = Light Blue
+        h.vic.write(0x21, 6); // Background = Blue
+
+        // Sprite 0 pointer at $07F8 = 13 -> data at 13 * 64 = $0340.
+        h.ram[0x07F8] = 13;
+        for row in 0..21usize {
+            h.ram[0x0340 + row * 3] = 0xFF;
+            h.ram[0x0340 + row * 3 + 1] = 0xFF;
+            h.ram[0x0340 + row * 3 + 2] = 0xFF;
+        }
+
+        h.vic.write(0x00, 24); // Sprite 0 X = 24 (exact left edge of display -> fb_x = 128)
+        h.vic.write(0x01, 50); // Sprite 0 Y = 50 (displays on lines 51..=71)
+        h.vic.write(0x27, 1); // Sprite 0 color = White (1)
+        h.vic.write(0x15, 0x01); // Enable Sprite 0
+
+        for _ in 0..75 {
+            h.tick_scanline(0);
+        }
+
+        let fb = h.vic.framebuffer();
+        // Line 50 is border (14), not sprite.
+        assert_eq!(fb[50 * 504 + 128], 14);
+        // Lines 51..=71: fb_x 128..152 are White (1), fb_x 152 is Background (6).
+        for line in 51..=71usize {
+            assert_eq!(fb[line * 504 + 127], 14, "line {line} left border");
+            assert!(
+                fb[line * 504 + 128..line * 504 + 152]
+                    .iter()
+                    .all(|&c| c == 1),
+                "line {line} must show 24px White sprite"
+            );
+            assert_eq!(
+                fb[line * 504 + 152],
+                6,
+                "line {line} past sprite right edge"
+            );
+        }
+        // Line 72: sprite finished -> back to Background (6).
+        assert_eq!(fb[72 * 504 + 128], 6);
+    }
+
+    #[test]
+    fn sprite_uses_video_matrix_pointer_and_vic_bank_with_char_rom_overlay() {
+        let mut h = TestHarness::new();
+        h.vic.write(0x21, 0); // Background = Black
+
+        // Case 1: VIC Bank 1 ($4000..$7FFF), video matrix at $0400 -> physical $4400.
+        // Sprite 2 pointer at $4400 + $03F8 + 2 = $47FA -> pointer 10 -> physical $4000 + 640 = $4280.
+        h.ram[0x47FA] = 10;
+        h.ram[0x4280] = 0b1000_0000;
+        h.vic.write(0x04, 24); // Sprite 2 X = 24
+        h.vic.write(0x05, 50); // Sprite 2 Y = 50
+        h.vic.write(0x29, 7); // Sprite 2 color = Yellow (7)
+        h.vic.write(0x15, 1 << 2);
+
+        for _ in 0..55 {
+            h.tick_scanline(1);
+        }
+        assert_eq!(h.vic.framebuffer()[51 * 504 + 128], 7);
+        assert_eq!(h.vic.framebuffer()[51 * 504 + 129], 0);
+
+        // Case 2: VIC Bank 0, pointer 64 ($1000) hits Character ROM overlay at char_rom[0]!
+        let mut h2 = TestHarness::new();
+        h2.vic.write(0x21, 0);
+        h2.ram[0x07F8] = 64; // 64 * 64 = $1000 -> CharacterRom(0) in Bank 0
+        h2.char_rom[0] = 0b1100_0000;
+        h2.ram[0x1000] = 0x00; // RAM underneath is empty
+        h2.vic.write(0x00, 24);
+        h2.vic.write(0x01, 50);
+        h2.vic.write(0x27, 5); // Green
+        h2.vic.write(0x15, 0x01);
+
+        for _ in 0..55 {
+            h2.tick_scanline(0);
+        }
+        assert_eq!(
+            &h2.vic.framebuffer()[51 * 504 + 128..51 * 504 + 131],
+            &[5, 5, 0]
+        );
+    }
+
+    #[test]
+    fn sprite_to_sprite_priority_lower_index_wins() {
+        let mut h = TestHarness::new();
+        h.vic.write(0x21, 0);
+
+        // Sprite 0: bit 0 set (1000_0000), Color White (1).
+        // Sprite 3: bits 0..1 set (1100_0000), Color Red (2).
+        h.ram[0x07F8] = 13;
+        h.ram[0x0340] = 0b1000_0000;
+        h.ram[0x07FB] = 14;
+        h.ram[0x0380] = 0b1100_0000;
+
+        h.vic.write(0x00, 24);
+        h.vic.write(0x01, 50);
+        h.vic.write(0x27, 1);
+
+        h.vic.write(0x06, 24);
+        h.vic.write(0x07, 50);
+        h.vic.write(0x2A, 2);
+
+        h.vic.write(0x15, (1 << 0) | (1 << 3));
+
+        for _ in 0..55 {
+            h.tick_scanline(0);
+        }
+
+        let fb = h.vic.framebuffer();
+        // Pixel 0: both opaque -> Sprite 0 (White=1) wins over Sprite 3 (Red=2).
+        assert_eq!(fb[51 * 504 + 128], 1);
+        // Pixel 1: Sprite 0 transparent, Sprite 3 opaque -> Red (2) shows through.
+        assert_eq!(fb[51 * 504 + 129], 2);
+        // Pixel 2: both transparent -> Background (0).
+        assert_eq!(fb[51 * 504 + 130], 0);
+    }
+
+    #[test]
+    fn sprite_in_front_of_and_behind_background_priority_d01b() {
+        let mut h = TestHarness::new();
+        h.vic.write(0x21, 0); // Background = Black (0)
+
+        // Character at col 0: 1010_0000 in Green (5) -> px 0, 2 are FG; px 1, 3 are BG.
+        h.ram[0x0400] = 1;
+        h.color_ram[0] = 5;
+        h.char_rom[8] = 0b1010_0000;
+
+        // Sprite 0 (in front of bg, $D01B bit 0 = 0): solid White (1) at X=24.
+        // Sprite 1 (behind bg, $D01B bit 1 = 1): solid Red (2) at X=24.
+        h.ram[0x07F8] = 13;
+        h.ram[0x0340] = 0xFF;
+        h.ram[0x07F9] = 14;
+        h.ram[0x0380] = 0xFF;
+
+        // First test Sprite 0 in front of FG.
+        h.vic.write(0x00, 24);
+        h.vic.write(0x01, 50);
+        h.vic.write(0x27, 1);
+        h.vic.write(0x1B, 0x00);
+        h.vic.write(0x15, 0x01);
+
+        for _ in 0..55 {
+            h.tick_scanline(0);
+        }
+        assert_eq!(
+            &h.vic.framebuffer()[51 * 504 + 128..51 * 504 + 132],
+            &[1, 1, 1, 1]
+        );
+
+        // Now test Sprite 1 BEHIND foreground ($D01B bit 1 = 1).
+        let mut h2 = TestHarness::new();
+        h2.vic.write(0x21, 0);
+        h2.ram[0x0400] = 1;
+        h2.color_ram[0] = 5;
+        h2.char_rom[8] = 0b1010_0000;
+        h2.ram[0x07F9] = 14;
+        h2.ram[0x0380] = 0xFF;
+        h2.vic.write(0x02, 24);
+        h2.vic.write(0x03, 50);
+        h2.vic.write(0x28, 2);
+        h2.vic.write(0x1B, 1 << 1);
+        h2.vic.write(0x15, 1 << 1);
+
+        for _ in 0..55 {
+            h2.tick_scanline(0);
+        }
+        // px 0 & 2 are FG Green (5) covering Sprite 1; px 1 & 3 are BG so Sprite 1 Red (2) shows!
+        assert_eq!(
+            &h2.vic.framebuffer()[51 * 504 + 128..51 * 504 + 132],
+            &[5, 2, 5, 2]
+        );
+    }
+
+    #[test]
+    fn sprite_multicolor_bg_priority_treats_01_as_background_and_10_11_as_foreground() {
+        let mut h = TestHarness::new();
+        h.vic.write(0x16, 0x18); // MCM = 1, CSEL = 1
+        h.vic.write(0x21, 0); // BG0 = 0
+        h.vic.write(0x22, 3); // BG1 (01) = Cyan (3) — counts as BACKGROUND!
+        h.vic.write(0x23, 4); // BG2 (10) = Purple (4) — counts as FOREGROUND!
+
+        // Col 0 multicolor char (color bit 3 set -> 0x08 | 7 = Yellow (7) for pair 11).
+        h.ram[0x0400] = 1;
+        h.color_ram[0] = 0x08 | 7;
+        h.char_rom[8] = 0b00_01_10_11;
+
+        // Sprite 0 behind background ($D01B = 1), solid White (1) at X=24.
+        h.ram[0x07F8] = 13;
+        h.ram[0x0340] = 0xFF;
+        h.vic.write(0x00, 24);
+        h.vic.write(0x01, 50);
+        h.vic.write(0x27, 1);
+        h.vic.write(0x1B, 0x01);
+        h.vic.write(0x15, 0x01);
+
+        for _ in 0..55 {
+            h.tick_scanline(0);
+        }
+
+        let fb = h.vic.framebuffer();
+        // 00 (px 0..1) and 01 (px 2..3) are background -> Sprite 0 White (1) wins!
+        // 10 (px 4..5) is foreground Purple (4), 11 (px 6..7) is foreground Yellow (7) -> cover Sprite 0!
+        assert_eq!(
+            &fb[51 * 504 + 128..51 * 504 + 136],
+            &[1, 1, 1, 1, 4, 4, 7, 7]
+        );
+    }
+
+    #[test]
+    fn sprite_is_clipped_by_left_border_when_straddling_x_24() {
+        let mut h = TestHarness::new();
+        h.vic.write(0x20, 14); // Border = Light Blue (14)
+        h.vic.write(0x21, 0);
+
+        h.ram[0x07F8] = 13;
+        h.ram[0x0340] = 0xFF;
+        h.ram[0x0341] = 0xFF;
+        h.ram[0x0342] = 0xFF;
+
+        // X = 16 -> first 8px (vic_x 16..24, fb_x 120..128) are under left border;
+        // remaining 16px (vic_x 24..40, fb_x 128..144) are visible in display!
+        h.vic.write(0x00, 16);
+        h.vic.write(0x01, 50);
+        h.vic.write(0x27, 1);
+        h.vic.write(0x15, 0x01);
+
+        for _ in 0..55 {
+            h.tick_scanline(0);
+        }
+
+        let fb = h.vic.framebuffer();
+        assert!(fb[51 * 504 + 120..51 * 504 + 128].iter().all(|&c| c == 14));
+        assert!(fb[51 * 504 + 128..51 * 504 + 144].iter().all(|&c| c == 1));
+        assert_eq!(fb[51 * 504 + 144], 0);
+    }
+
+    #[test]
+    fn sprite_x_above_255_uses_d010_msb() {
+        let mut h = TestHarness::new();
+        h.vic.write(0x21, 0);
+
+        h.ram[0x07F8] = 13;
+        h.ram[0x0340] = 0b1000_0000;
+
+        // X = 300 = 256 + 44 -> fb_x = 300 + 104 = 404.
+        h.vic.write(0x00, 44);
+        h.vic.write(0x10, 0x01);
+        h.vic.write(0x01, 50);
+        h.vic.write(0x27, 7);
+        h.vic.write(0x15, 0x01);
+
+        for _ in 0..55 {
+            h.tick_scanline(0);
+        }
+
+        let fb = h.vic.framebuffer();
+        assert_eq!(fb[51 * 504 + 403], 0);
+        assert_eq!(fb[51 * 504 + 404], 7);
+        assert_eq!(fb[51 * 504 + 405], 0);
+    }
+
+    #[test]
+    fn sprite_sprite_collision_latches_d01e_triggers_irq_and_clears_on_read() {
+        let mut h = TestHarness::new();
+        h.vic.write(0x1A, 1 << 2); // Enable Sprite-Sprite collision IRQ ($D01A bit 2)
+
+        // Sprite 0: bit 0 set (1000_0000); Sprite 2: bit 0 set (1000_0000) -> overlap at X=24!
+        h.ram[0x07F8] = 13;
+        h.ram[0x0340] = 0b1000_0000;
+        h.ram[0x07FA] = 14;
+        h.ram[0x0380] = 0b1000_0000;
+
+        h.vic.write(0x00, 24);
+        h.vic.write(0x01, 50);
+        h.vic.write(0x04, 24);
+        h.vic.write(0x05, 50);
+        h.vic.write(0x15, (1 << 0) | (1 << 2));
+
+        assert!(!h.vic.irq());
+        for _ in 0..55 {
+            h.tick_scanline(0);
+        }
+
+        assert!(h.vic.irq(), "Sprite-sprite collision must assert IRQ");
+        assert_eq!(h.vic.read(0x1E), (1 << 0) | (1 << 2));
+        // Clear-on-read: second read returns 0.
+        assert_eq!(h.vic.read(0x1E), 0x00);
+    }
+
+    #[test]
+    fn sprite_bg_collision_latches_d01f_even_when_behind_fg_and_triggers_irq() {
+        let mut h = TestHarness::new();
+        h.vic.write(0x1A, 1 << 1); // Enable Sprite-BG collision IRQ ($D01A bit 1)
+
+        // Foreground pixel at col 0, px 0.
+        h.ram[0x0400] = 1;
+        h.color_ram[0] = 5;
+        h.char_rom[8] = 0b1000_0000;
+
+        // Sprite 1 BEHIND foreground ($D01B bit 1 = 1), opaque at X=24 -> collides with FG!
+        // Sprite 3 opaque at X=25 (over background 0) -> must NOT collide!
+        h.ram[0x07F9] = 13;
+        h.ram[0x0340] = 0b1000_0000;
+        h.ram[0x07FB] = 14;
+        h.ram[0x0380] = 0b1000_0000;
+
+        h.vic.write(0x02, 24);
+        h.vic.write(0x03, 50);
+        h.vic.write(0x06, 25);
+        h.vic.write(0x07, 50);
+        h.vic.write(0x1B, 1 << 1);
+        h.vic.write(0x15, (1 << 1) | (1 << 3));
+
+        for _ in 0..55 {
+            h.tick_scanline(0);
+        }
+
+        assert!(h.vic.irq(), "Sprite-background collision must assert IRQ");
+        assert_eq!(
+            h.vic.read(0x1F),
+            1 << 1,
+            "Only Sprite 1 overlapped foreground; Sprite 3 over background must not collide"
+        );
+        assert_eq!(h.vic.read(0x1F), 0x00);
+    }
+
+    #[test]
+    fn sprite_multicolor_and_xy_expansion_render_end_to_end_in_vic() {
+        let mut h = TestHarness::new();
+        h.vic.write(0x21, 0);
+
+        // Sprite 0: all 21 rows have pair 0 = 01 (mc0=3), pair 1 = 10 (sp0=5), pair 2 = 11 (mc1=9).
+        h.ram[0x07F8] = 13;
+        for row in 0..21usize {
+            h.ram[0x0340 + row * 3] = 0b01_10_11_00;
+        }
+
+        h.vic.write(0x00, 24);
+        h.vic.write(0x01, 50);
+        h.vic.write(0x25, 3); // SPMC0 = 3
+        h.vic.write(0x26, 9); // SPMC1 = 9
+        h.vic.write(0x27, 5); // SP0COL = 5
+        h.vic.write(0x1C, 0x01); // Multicolor
+        h.vic.write(0x1D, 0x01); // X-expand (48px wide, 4px per pair)
+        h.vic.write(0x17, 0x01); // Y-expand (42 lines: 51..=92)
+        h.vic.write(0x15, 0x01); // Enable
+
+        for _ in 0..95 {
+            h.tick_scanline(0);
+        }
+
+        let fb = h.vic.framebuffer();
+        // Check first line (51) and last line (92) of the 42-line Y-expanded sprite.
+        for line in [51usize, 92] {
+            assert_eq!(
+                &fb[line * 504 + 128..line * 504 + 140],
+                &[3, 3, 3, 3, 5, 5, 5, 5, 9, 9, 9, 9],
+                "line {line} must show X-expanded multicolor pairs"
+            );
+        }
+        // Line 93 is past the 42nd row -> background (0).
+        assert_eq!(fb[93 * 504 + 128], 0);
     }
 }
