@@ -29,6 +29,7 @@ pub struct VicII {
     frame_ready: bool,
     sprites: [Sprite; 8],
     fg_line: [bool; 520],
+    sprite_ba_low: bool,
 }
 
 impl VicII {
@@ -45,6 +46,7 @@ impl VicII {
             frame_ready: false,
             sprites: array::from_fn(|_| Sprite::new()),
             fg_line: [false; 520],
+            sprite_ba_low: false,
         }
     }
 
@@ -80,6 +82,15 @@ impl VicII {
                     line,
                     self.registers.sprite_y_expand(idx),
                 );
+            }
+        }
+
+        let total = self.raster.standard().cycles_per_line();
+        self.sprite_ba_low = false;
+        for (idx, sprite) in &mut self.sprites.iter_mut().enumerate() {
+            let dist = (cycle + total - ((55 + 2 * idx as u8) % total)) % total;
+            if sprite.is_dma_active() && dist < 5 {
+                self.sprite_ba_low = true;
             }
         }
 
@@ -341,7 +352,7 @@ impl VicII {
     }
 
     pub fn ba(&self) -> bool {
-        self.sequencer.ba()
+        self.sequencer.ba() && !self.sprite_ba_low
     }
 
     pub fn irq(&self) -> bool {
@@ -2950,5 +2961,158 @@ mod tests {
         }
         // Line 93 is past the 42nd row -> background (0).
         assert_eq!(fb[93 * 504 + 128], 0);
+    }
+
+    // =========================================================================
+    // STAGE 3: SPRITE BA CYCLE-STEALING TESTS
+    // =========================================================================
+
+    #[test]
+    fn sprite_ba_stays_high_when_no_sprites_have_dma_active() {
+        let mut h = TestHarness::new();
+        // Advance to line 50 (non-bad-line since default YSCROLL=3 and 50 & 7 == 2).
+        for _ in 0..50 {
+            h.tick_scanline(0);
+        }
+        for c in 0..63 {
+            h.tick(0);
+            assert!(
+                h.vic.ba(),
+                "BA must stay high on non-bad-line cycle {c} with no sprites"
+            );
+        }
+    }
+
+    #[test]
+    fn sprite0_dma_pulls_ba_low_for_exact_5_cycles_55_to_59() {
+        let mut h = TestHarness::new();
+        h.vic.write(0x01, 50); // Sprite 0 Y = 50
+        h.vic.write(0x15, 0x01); // Enable Sprite 0
+
+        for _ in 0..50 {
+            h.tick_scanline(0);
+        }
+
+        for c in 0..63u8 {
+            h.tick(0);
+            let expected_ba = !(55..=59).contains(&c);
+            assert_eq!(
+                h.vic.ba(),
+                expected_ba,
+                "Sprite 0 BA mismatch on line 50 cycle {c}"
+            );
+        }
+    }
+
+    #[test]
+    fn sprite2_dma_ba_wraps_across_scanline_boundary_59_to_0() {
+        let mut h = TestHarness::new();
+        h.vic.write(0x05, 50); // Sprite 2 Y = 50
+        h.vic.write(0x15, 1 << 2); // Enable Sprite 2
+
+        for _ in 0..50 {
+            h.tick_scanline(0);
+        }
+
+        // Line 50: BA low on cycles 59..=62.
+        for c in 0..63u8 {
+            h.tick(0);
+            let expected_ba = !(59..=62).contains(&c);
+            assert_eq!(
+                h.vic.ba(),
+                expected_ba,
+                "Sprite 2 BA mismatch on line 50 cycle {c}"
+            );
+        }
+
+        // Line 51: BA stays low on cycle 0, then releases on cycle 1..=11.
+        h.tick(0);
+        assert!(!h.vic.ba(), "Sprite 2 BA must stay low on line 51 cycle 0");
+        for c in 1..=11u8 {
+            h.tick(0);
+            assert!(h.vic.ba(), "Sprite 2 BA must release by line 51 cycle {c}");
+        }
+    }
+
+    #[test]
+    fn non_adjacent_sprites_0_and_7_produce_two_separate_ba_low_windows() {
+        let mut h = TestHarness::new();
+        h.vic.write(0x01, 50); // Sprite 0 Y = 50
+        h.vic.write(0x0F, 50); // Sprite 7 Y = 50
+        h.vic.write(0x15, (1 << 0) | (1 << 7));
+
+        for _ in 0..50 {
+            h.tick_scanline(0);
+        }
+
+        // Line 50: Sprite 0 pulls BA low on 55..=59; 60..=62 are high.
+        for c in 0..63u8 {
+            h.tick(0);
+            let expected_ba = !(55..=59).contains(&c);
+            assert_eq!(h.vic.ba(), expected_ba, "line 50 cycle {c}");
+        }
+
+        // Line 51: 0..=5 high; Sprite 7 pulls BA low on 6..=10; cycle 11 high.
+        for c in 0..=11u8 {
+            h.tick(0);
+            let expected_ba = !(6..=10).contains(&c);
+            assert_eq!(h.vic.ba(), expected_ba, "line 51 cycle {c}");
+        }
+    }
+
+    #[test]
+    fn all_8_sprites_pull_ba_low_continuously_for_19_cycles_and_release_after_row_20() {
+        let mut h = TestHarness::new();
+        for i in 0..8u8 {
+            h.vic.write(i * 2 + 1, 50);
+        }
+        h.vic.write(0x15, 0xFF); // Enable all 8 sprites at Y = 50
+
+        for _ in 0..50 {
+            h.tick_scanline(0);
+        }
+
+        // Line 50 cycles 0..=54: high; 55..=62: low (8 cycles).
+        let mut low_count = 0;
+        for c in 0..63u8 {
+            h.tick(0);
+            if c < 55 {
+                assert!(h.vic.ba(), "line 50 cycle {c} must be high");
+            } else {
+                assert!(!h.vic.ba(), "line 50 cycle {c} must be low");
+                low_count += 1;
+            }
+        }
+
+        // Line 51 cycles 0..=10: low (11 cycles -> total 19 consecutive cycles!); cycle 11: high.
+        for c in 0..=11u8 {
+            h.tick(0);
+            if c <= 10 {
+                assert!(!h.vic.ba(), "line 51 cycle {c} must be low");
+                low_count += 1;
+            } else {
+                assert!(h.vic.ba(), "line 51 cycle 11 must be high");
+            }
+        }
+        assert_eq!(low_count, 19);
+
+        // Finish line 51 and advance through line 70 (lines 51..=71 are the 21 sprite rows).
+        for _ in 12..63 {
+            h.tick(0);
+        }
+        for _ in 52..=70 {
+            h.tick_scanline(0);
+        }
+
+        // On line 71, cycle 15 finishes row 20 and turns DMA off, so cycles 55..=62 must have BA high!
+        for c in 0..63u8 {
+            h.tick(0);
+            if c >= 55 {
+                assert!(
+                    h.vic.ba(),
+                    "BA must stay high on line 71 cycle {c} after all 21 sprite rows completed"
+                );
+            }
+        }
     }
 }
