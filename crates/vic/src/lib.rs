@@ -5,6 +5,7 @@ mod border;
 mod raster;
 mod registers;
 mod sequencer;
+mod sprite;
 mod vic;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

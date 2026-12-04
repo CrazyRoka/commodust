@@ -5,14 +5,22 @@ pub const IRQ_SPRITE_BG: u8 = 1 << 1;
 pub const IRQ_SPRITE_SPRITE: u8 = 1 << 2;
 pub const IRQ_LIGHTPEN: u8 = 1 << 3;
 
+const SP0X: usize = 0x00;
+const SP0Y: usize = 0x01;
+const MSB: usize = 0x10;
 const SCROLY: usize = 0x11;
 const RASTER: usize = 0x12;
 const LPENX: usize = 0x13;
 const LPENY: usize = 0x14;
+const SPENABLE: usize = 0x15;
 const SCROLX: usize = 0x16;
+const YXPAND: usize = 0x17;
 const VMCSB: usize = 0x18;
 const VICIRCL: usize = 0x19;
 const IRQMSK: usize = 0x1A;
+const SPRIORITY: usize = 0x1B;
+const SMULTI: usize = 0x1C;
+const XXPAND: usize = 0x1D;
 const SPSPCL: usize = 0x1E;
 const SPBGCL: usize = 0x1F;
 const EXTCOL: usize = 0x20;
@@ -112,6 +120,45 @@ impl Registers {
 
     pub fn sprite_colors(&self, idx: usize) -> u8 {
         self.values[SP0COL + idx]
+    }
+
+    pub fn sprite_x(&self, idx: usize) -> u16 {
+        let low = self.values[SP0X + idx * 2] as u16;
+        let hight = (self.values[MSB] >> idx) as u16 & 1;
+
+        low | (hight << 8)
+    }
+
+    pub fn sprite_y(&self, idx: usize) -> u8 {
+        self.values[SP0Y + idx * 2]
+    }
+
+    pub fn sprite_enabled(&self, idx: usize) -> bool {
+        (self.values[SPENABLE] >> idx) & 1 == 1
+    }
+
+    pub fn sprite_y_expand(&self, idx: usize) -> bool {
+        (self.values[YXPAND] >> idx) & 1 == 1
+    }
+
+    pub fn sprite_behind_bg(&self, idx: usize) -> bool {
+        (self.values[SPRIORITY] >> idx) & 1 == 1
+    }
+
+    pub fn sprite_multicolor(&self, idx: usize) -> bool {
+        (self.values[SMULTI] >> idx) & 1 == 1
+    }
+
+    pub fn sprite_x_expand(&self, idx: usize) -> bool {
+        (self.values[XXPAND] >> idx) & 1 == 1
+    }
+
+    pub fn sprite_multicolor_0(&self) -> u8 {
+        self.values[SPMC0] & 0x0F
+    }
+
+    pub fn sprite_multicolor_1(&self) -> u8 {
+        self.values[SPMC1] & 0x0F
     }
 
     pub fn set_sprite_sprite_collision(&mut self, value: u8) {
@@ -1744,5 +1791,44 @@ mod tests {
         r.write(0x18, 0x80); // Screen at $2000, Bitmap at $0000
         assert_eq!(r.video_matrix_base(), 0x2000);
         assert_eq!(r.bitmap_base(), 0x0000);
+    }
+
+    #[test]
+    fn sprite_xy_coordinates_combine_low_byte_and_d010_msb() {
+        let mut r = Registers::new();
+        for i in 0..8usize {
+            r.write((i * 2) as u8, 0x10 + i as u8);
+            r.write((i * 2 + 1) as u8, 0x32 + i as u8);
+        }
+        // Set MSB bit 8 for odd sprites (1, 3, 5, 7) via $D010.
+        r.write(0x10, 0b1010_1010);
+
+        for i in 0..8usize {
+            let expected_x = (0x10 + i as u16) | if i % 2 == 1 { 0x100 } else { 0 };
+            assert_eq!(r.sprite_x(i), expected_x, "sprite {i} X");
+            assert_eq!(r.sprite_y(i), 0x32 + i as u8, "sprite {i} Y");
+        }
+    }
+
+    #[test]
+    fn sprite_control_bitmasks_and_multicolor_registers() {
+        let mut r = Registers::new();
+        r.write(0x15, 0b0000_0101); // enable sprites 0, 2
+        r.write(0x17, 0b0000_1010); // y-expand sprites 1, 3
+        r.write(0x1B, 0b0001_0000); // behind-bg sprite 4
+        r.write(0x1C, 0b0010_0000); // multicolor sprite 5
+        r.write(0x1D, 0b1100_0000); // x-expand sprites 6, 7
+        r.write(0x25, 0xF3); // SPMC0 -> low nibble 3
+        r.write(0x26, 0xFA); // SPMC1 -> low nibble 10
+
+        for i in 0..8usize {
+            assert_eq!(r.sprite_enabled(i), i == 0 || i == 2);
+            assert_eq!(r.sprite_y_expand(i), i == 1 || i == 3);
+            assert_eq!(r.sprite_behind_bg(i), i == 4);
+            assert_eq!(r.sprite_multicolor(i), i == 5);
+            assert_eq!(r.sprite_x_expand(i), i == 6 || i == 7);
+        }
+        assert_eq!(r.sprite_multicolor_0(), 0x03);
+        assert_eq!(r.sprite_multicolor_1(), 0x0A);
     }
 }
