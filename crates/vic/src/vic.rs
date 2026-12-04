@@ -85,13 +85,19 @@ impl VicII {
             }
         }
 
-        let total = self.raster.standard().cycles_per_line();
-        self.sprite_ba_low = false;
-        for (idx, sprite) in &mut self.sprites.iter_mut().enumerate() {
-            let dist = (cycle + total - ((55 + 2 * idx as u8) % total)) % total;
-            if sprite.is_dma_active() && dist < 5 {
-                self.sprite_ba_low = true;
+        if cycle >= 55 || cycle <= 10 {
+            let total = self.raster.standard().cycles_per_line();
+            self.sprite_ba_low = false;
+            for (idx, sprite) in &mut self.sprites.iter_mut().enumerate() {
+                if sprite.is_dma_active()
+                    && (cycle + total - ((55 + 2 * idx as u8) % total)) % total < 5
+                {
+                    self.sprite_ba_low = true;
+                    break;
+                }
             }
+        } else {
+            self.sprite_ba_low = false;
         }
 
         if cycle == 58 {
@@ -166,7 +172,7 @@ impl VicII {
                     let background = self.registers.background_colors(0);
                     for idx in 0..8 {
                         let x = cycle as usize * 8 + self.registers.xscroll() as usize + idx;
-                        (self.framebuffer[dest + idx as usize], self.fg_line[x]) =
+                        (self.framebuffer[dest + idx], self.fg_line[x]) =
                             if (0x80 >> idx) & glyph != 0 {
                                 (color & 0x0F, true)
                             } else {
@@ -196,7 +202,7 @@ impl VicII {
                             for idx in (pair * 2)..=(pair * 2 + 1) {
                                 let x =
                                     cycle as usize * 8 + self.registers.xscroll() as usize + idx;
-                                self.framebuffer[dest + idx as usize] = result;
+                                self.framebuffer[dest + idx] = result;
                                 self.fg_line[x] = fg;
                             }
                         }
@@ -204,7 +210,7 @@ impl VicII {
                         let background = self.registers.background_colors(0);
                         for idx in 0..8 {
                             let x = cycle as usize * 8 + self.registers.xscroll() as usize + idx;
-                            (self.framebuffer[dest + idx as usize], self.fg_line[x]) =
+                            (self.framebuffer[dest + idx], self.fg_line[x]) =
                                 if (0x80 >> idx) & glyph != 0 {
                                     (color & 0x07, true)
                                 } else {
@@ -227,7 +233,7 @@ impl VicII {
                         .background_colors((char_code >> 6) as usize & 0x03);
                     for idx in 0..8 {
                         let x = cycle as usize * 8 + self.registers.xscroll() as usize + idx;
-                        (self.framebuffer[dest + idx as usize], self.fg_line[x]) =
+                        (self.framebuffer[dest + idx], self.fg_line[x]) =
                             if (0x80 >> idx) & glyph != 0 {
                                 (color & 0x0F, true)
                             } else {
@@ -246,7 +252,7 @@ impl VicII {
                     };
                     for idx in 0..8 {
                         let x = cycle as usize * 8 + self.registers.xscroll() as usize + idx;
-                        (self.framebuffer[dest + idx as usize], self.fg_line[x]) =
+                        (self.framebuffer[dest + idx], self.fg_line[x]) =
                             if (0x80 >> idx) & glyph != 0 {
                                 ((char_code >> 4) & 0x0F, true)
                             } else {
@@ -274,7 +280,7 @@ impl VicII {
                         };
                         for idx in (pair * 2)..=(pair * 2 + 1) {
                             let x = cycle as usize * 8 + self.registers.xscroll() as usize + idx;
-                            self.framebuffer[dest + idx as usize] = result;
+                            self.framebuffer[dest + idx] = result;
                             self.fg_line[x] = fg;
                         }
                     }
@@ -1278,7 +1284,7 @@ mod tests {
         h.vic.write(0x21, 6);
         h.ram[0x0400] = 1;
         h.color_ram[0] = 1;
-        h.char_rom[8 + 0] = 0b1000_0000; // RC=0 -> rendered on line 48 (hidden)
+        h.char_rom[8] = 0b1000_0000; // RC=0 -> rendered on line 48 (hidden)
         h.char_rom[8 + 3] = 0b0100_0000; // RC=3 -> rendered on line 51 (visible)
         h.vic.write(0x11, h.vic.read(0x11) & !0x07);
 
@@ -1500,7 +1506,7 @@ mod tests {
         }
         h.tick(0);
         let fb = h.vic.framebuffer();
-        assert_eq!(fb[51 * 504 + 0], 0x02, "border color must be masked to $02");
+        assert_eq!(fb[51 * 504], 0x02, "border color must be masked to $02");
         assert_eq!(
             fb[51 * 504 + 128],
             0x06,
@@ -1622,8 +1628,8 @@ mod tests {
         };
         h.tick_full_pal_frame(0);
         let first = row_sample(&h);
-        for row in 0..25usize {
-            assert_eq!(first[row], (row % 15) as u8 + 1, "frame 1, row {row}");
+        for (row, &first_item) in first.iter().enumerate().take(25) {
+            assert_eq!(first_item, (row % 15) as u8 + 1, "frame 1, row {row}");
         }
         h.tick_full_pal_frame(0);
         assert_eq!(row_sample(&h), first, "rows must not drift between frames");
@@ -2310,7 +2316,7 @@ mod tests {
             "Invalid mode ECM+BMM must display black pixels (color 0)"
         );
         // Border must remain unaffected
-        assert_eq!(fb[line + 0], 2, "Border must remain normal color");
+        assert_eq!(fb[line], 2, "Border must remain normal color");
     }
 
     #[test]
@@ -2340,7 +2346,7 @@ mod tests {
             &[0u8; 8],
             "Invalid mode ECM+MCM must display black pixels (color 0)"
         );
-        assert_eq!(fb[line + 0], 5, "Border must remain normal color");
+        assert_eq!(fb[line], 5, "Border must remain normal color");
     }
 
     // =========================================================================
@@ -2490,7 +2496,7 @@ mod tests {
         h.char_rom[8] = 0xFF; // Solid 8 pixels White
 
         // 38-column mode (CSEL=0) with XSCROLL = 4
-        h.vic.write(0x16, 0x00 | 4);
+        h.vic.write(0x16, 4);
 
         for _ in 0..=50 {
             h.tick_scanline(0);

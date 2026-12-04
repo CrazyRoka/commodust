@@ -67,12 +67,12 @@ impl Registers {
     pub fn read(&self, offset: u8, current_line: u16) -> u8 {
         let addr = (offset & 0b111111) as usize;
         match addr {
-            SCROLY => (self.values[addr as usize] & 0x7F) | ((current_line & 0x100) >> 1) as u8,
+            SCROLY => (self.values[addr] & 0x7F) | ((current_line & 0x100) >> 1) as u8,
             RASTER => (current_line & 0xFF) as u8,
-            SCROLX => self.values[addr as usize] | 0xC0,
-            VMCSB => self.values[addr as usize] | 0x01,
+            SCROLX => self.values[addr] | 0xC0,
+            VMCSB => self.values[addr] | 0x01,
             VICIRCL => self.irq_flags | 0x70 | if self.is_irq_asserted() { 0x80 } else { 0x00 },
-            IRQMSK => self.values[addr as usize] | 0xF0,
+            IRQMSK => self.values[addr] | 0xF0,
             SPSPCL => self.sprite_sprite_collision.replace(0),
             SPBGCL => self.sprite_bg_collision.replace(0),
             EXTCOL | BGCOL0..=BGCOL3 | SPMC0..=SPMC1 | SP0COL..=SP7COL => 0xF0 | self.values[addr],

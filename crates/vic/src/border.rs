@@ -193,7 +193,7 @@ mod tests {
         for line in 51..=250 {
             for cycle in 0..63 {
                 b.tick(cycle, line, true, true, true);
-                let expected_border = cycle < 16 || cycle >= 56;
+                let expected_border = !(16..56).contains(&cycle);
                 assert_eq!(
                     b.is_border_active(),
                     expected_border,
@@ -619,7 +619,7 @@ mod tests {
         for line in 0..312 {
             for cycle in 0..63 {
                 b.tick(cycle, line, true, true, line == 51);
-                let expected = line < 51 || line > 250 || cycle < 16 || cycle >= 56;
+                let expected = !(51..=250).contains(&line) || !(16..56).contains(&cycle);
                 assert_eq!(
                     b.is_border_active(),
                     expected,
@@ -677,7 +677,7 @@ mod tests {
             b.tick(cycle, 100, true, cycle <= 40, true);
             assert_eq!(
                 b.is_border_active(),
-                cycle < 16 || cycle >= 55,
+                !(16..55).contains(&cycle),
                 "(a) cycle {}",
                 cycle
             );
@@ -692,7 +692,7 @@ mod tests {
             b.tick(cycle, 100, true, cycle > 40, true);
             assert_eq!(
                 b.is_border_active(),
-                cycle < 17 || cycle >= 56,
+                !(17..56).contains(&cycle),
                 "(b) cycle {}",
                 cycle
             );
@@ -708,7 +708,7 @@ mod tests {
             b.tick(cycle, 100, true, cycle <= 10, true);
             assert_eq!(
                 b.is_border_active(),
-                cycle < 17 || cycle >= 55,
+                !(17..55).contains(&cycle),
                 "(c) cycle {}",
                 cycle
             );
@@ -739,7 +739,7 @@ mod tests {
             b.tick(cycle, 53, true, true, true);
             assert_eq!(
                 b.is_border_active(),
-                cycle < 16 || cycle >= 56,
+                !(16..56).contains(&cycle),
                 "cycle {}",
                 cycle
             );
@@ -779,7 +779,7 @@ mod tests {
         for line in 51..312 {
             for cycle in 0..63 {
                 b.tick(cycle, line, false, true, true);
-                let expected = line < 55 || line > 246 || cycle < 16 || cycle >= 56;
+                let expected = !(55..=246).contains(&line) || !(16..56).contains(&cycle);
                 assert_eq!(
                     b.is_border_active(),
                     expected,
@@ -843,7 +843,7 @@ mod tests {
         for line in 100..312 {
             for cycle in 0..63 {
                 b.tick(cycle, line, false, true, true);
-                let expected = line < 55 || line > 246 || cycle < 16 || cycle >= 56;
+                let expected = !(55..=246).contains(&line) || !(16..56).contains(&cycle);
                 assert_eq!(
                     b.is_border_active(),
                     expected,
@@ -864,7 +864,7 @@ mod tests {
         for line in 100..312 {
             for cycle in 0..63 {
                 b.tick(cycle, line, true, true, true);
-                let expected = line < 51 || line > 250 || cycle < 16 || cycle >= 56;
+                let expected = !(51..=250).contains(&line) || !(16..56).contains(&cycle);
                 assert_eq!(
                     b.is_border_active(),
                     expected,
@@ -899,7 +899,7 @@ mod tests {
                 b.tick(cycle, line, false, true, true);
                 assert_eq!(
                     b.is_border_active(),
-                    cycle < 16 || cycle >= 56,
+                    !(16..56).contains(&cycle),
                     "frame 2 line {} cycle {}",
                     line,
                     cycle
@@ -928,12 +928,12 @@ mod tests {
 
         for frame in 0..2 {
             for line in 0..312 {
-                let rsel = line >= 244 && line <= 250; // RSEL=1 while passing 247
+                let rsel = (244..=250).contains(&line); // RSEL=1 while passing 247
                 for cycle in 0..63 {
                     b.tick(cycle, line, rsel, true, true);
                     assert_eq!(
                         b.is_border_active(),
-                        cycle < 16 || cycle >= 56,
+                        !(16..56).contains(&cycle),
                         "frame {} line {} cycle {}",
                         frame,
                         line,
@@ -953,7 +953,7 @@ mod tests {
         // Registers are held constant within each line. (With mid-line
         // changes the current implementation diverges from the doc — that
         // divergence is pinned by the #[ignore]d tests in section 13.)
-        let mut rng = Lcg(0xC0FF_64);
+        let mut rng = Lcg(0xC0FF64);
         let mut b = BorderUnit::new();
         let mut doc = DocBorderUnit::new();
         for frame in 0..3 {
@@ -1023,7 +1023,7 @@ mod tests {
             run_scanline(&mut b, line, true, true, true);
         }
         for cycle in 0..63 {
-            b.tick(cycle, 247, !(cycle >= 20 && cycle <= 30), true, true);
+            b.tick(cycle, 247, !(20..=30).contains(&cycle), true, true);
         }
         // Lines 248..=250 must still display normally...
         for line in 248..=250 {
@@ -1031,7 +1031,7 @@ mod tests {
                 b.tick(cycle, line, true, true, true);
                 assert_eq!(
                     b.is_border_active(),
-                    cycle < 16 || cycle >= 56,
+                    !(16..56).contains(&cycle),
                     "line {} cycle {}",
                     line,
                     cycle

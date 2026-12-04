@@ -38,7 +38,7 @@ impl FramePacer {
     /// If `now` is far behind (e.g. > 2 frames past deadline), clamp `next_deadline`
     /// to `now` to prevent runaway catch-up bursts.
     pub fn next_sleep(&mut self, now: Instant) -> Option<Duration> {
-        self.next_deadline = self.next_deadline + self.frame_duration;
+        self.next_deadline += self.frame_duration;
 
         if self.next_deadline > now {
             Some(self.next_deadline - now)

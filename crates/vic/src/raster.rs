@@ -11,7 +11,7 @@ impl RasterBeam {
         Self {
             cycle: 0,
             line: 0,
-            standard: standard,
+            standard,
         }
     }
 

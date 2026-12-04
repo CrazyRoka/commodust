@@ -17,6 +17,12 @@ pub struct Joystick {
     state: u8,
 }
 
+impl Default for Joystick {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Joystick {
     pub fn new() -> Self {
         Self { state: 0xFF }
@@ -75,7 +81,7 @@ mod tests {
             joy.set_button(button, true);
             assert_eq!(
                 joy.state(),
-                0xFF & !bit,
+                !bit,
                 "Pressing {button:?} must clear bit 0x{bit:02X}"
             );
             assert_eq!(
@@ -101,15 +107,15 @@ mod tests {
         joy.set_button(JoystickButton::Up, true);
         joy.set_button(JoystickButton::Right, true);
         joy.set_button(JoystickButton::Fire, true);
-        assert_eq!(joy.state(), 0xFF & !(0x01 | 0x08 | 0x10));
+        assert_eq!(joy.state(), !(0x01 | 0x08 | 0x10));
 
         // Release Right -> Up + Fire remain
         joy.set_button(JoystickButton::Right, false);
-        assert_eq!(joy.state(), 0xFF & !(0x01 | 0x10));
+        assert_eq!(joy.state(), !(0x01 | 0x10));
 
         // Opposite directions simultaneously (allowed on hardware pins)
         joy.set_button(JoystickButton::Down, true);
-        assert_eq!(joy.state(), 0xFF & !(0x01 | 0x02 | 0x10));
+        assert_eq!(joy.state(), !(0x01 | 0x02 | 0x10));
     }
 
     #[test]

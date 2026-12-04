@@ -47,8 +47,7 @@ impl Sequencer {
 
         // Bad line check
         if cycle == 12 {
-            self.is_bad_line = line >= 0x30
-                && line <= 0xF7
+            self.is_bad_line = (0x30..=0xF7).contains(&line)
                 && ((line & 7) as u8 == yscroll & 7)
                 && self.den_on_line_30;
         }
@@ -65,7 +64,7 @@ impl Sequencer {
         }
 
         // Column fetches
-        if cycle >= 15 && cycle <= 54 {
+        if (15..=54).contains(&cycle) {
             self.is_c_access = self.is_bad_line;
             if self.is_display_state {
                 self.vc = (self.vc + 1) & 0x3FF;
@@ -432,7 +431,7 @@ mod tests {
         // Cycles 15..=54 (40 cycles): VC and VMLI must advance each cycle
         for cycle in 15..=54 {
             seq.tick(cycle, 0x38, 0, true);
-            let expected_count = (cycle - 14) as u8;
+            let expected_count = cycle - 14;
             assert_eq!(seq.vmli(), expected_count);
             assert_eq!(seq.vc(), expected_count as u16);
         }

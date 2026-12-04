@@ -306,6 +306,12 @@ pub struct Mos6510 {
     interrupt: Interrupt,
 }
 
+impl Default for Mos6510 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Mos6510 {
     pub fn new() -> Self {
         Self {
@@ -1867,14 +1873,14 @@ impl Mos6510 {
             if low > 9 {
                 low = (low + 6) & 0x0F;
             } else {
-                low = low & 0x0F;
+                low &= 0x0F;
             }
 
             let decimal_carry = high > 0x90;
             if decimal_carry {
                 high = (high + 0x60) & 0xF0;
             } else {
-                high = high & 0xF0;
+                high &= 0xF0;
             }
 
             self.a = (high as u8) | low;
@@ -1965,7 +1971,7 @@ impl Mos6510 {
             Interrupt::Nmi => 0xFFFA,
             None => unreachable!("NONE interrupt is impossible to reach"),
         };
-        return match self.cycle {
+        match self.cycle {
             0 => {
                 self.cycle = 1;
                 BusOperation::Read(self.pc)
@@ -2018,7 +2024,7 @@ impl Mos6510 {
                 "Unexpected cycle {} during {:?} interrupt handling",
                 self.cycle, self.interrupt
             ),
-        };
+        }
     }
 }
 
@@ -2324,16 +2330,16 @@ mod tests {
         assert_read_op(cpu.step(0xEA), 0x1001);
 
         cpu.set_irq(false);
-        assert_eq!(cpu.pending_irq, false);
+        assert!(!cpu.pending_irq);
 
         // Now that the instruction is complete, the IRQ is not handled anymore.
         // Cycle 0: Read opcode
         assert_read_op(cpu.step(0xFF), 0x1001);
-        assert_eq!(cpu.pending_irq, false);
+        assert!(!cpu.pending_irq);
 
         // Cycle 1 of NOP (0xEA): Dummy read
         assert_read_op(cpu.step(0xEA), 0x1002);
-        assert_eq!(cpu.pending_irq, false);
+        assert!(!cpu.pending_irq);
     }
 
     #[test]
@@ -2421,7 +2427,7 @@ mod tests {
         let test_path = "tests/mos6502/6502/v1";
         let full_test_path = Path::new(test_path).join(test_file_name);
         let test_cases_string = fs::read_to_string(&full_test_path)
-            .expect(&format!("Failed to read test file: {full_test_path:?}"));
+            .unwrap_or_else(|_| panic!("Failed to read test file: {full_test_path:?}"));
         let test_cases: Vec<TestCase> =
             serde_json::from_str(&test_cases_string).expect("Test case file failed to deserialize");
 

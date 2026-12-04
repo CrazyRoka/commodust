@@ -17,7 +17,7 @@ pub struct System {
 impl System {
     pub fn new(standard: VideoStandard) -> Self {
         let mut cpu = Mos6510::new();
-        let bus = Bus::new(ROM_BYTES, standard);
+        let mut bus = Bus::new(ROM_BYTES, standard);
 
         let pc_low = bus.read(0xFFFC) as u16;
         let pc_high = bus.read(0xFFFD) as u16;
@@ -564,8 +564,8 @@ mod tests {
         for _ in 0..100 {
             sys.tick();
         }
-        assert_eq!(sys.bus.ram()[0x0400], 0xFF & !0x01 & !0x10);
-        assert_eq!(sys.bus.ram()[0x0401], 0xFF & !0x08);
+        assert_eq!(sys.bus.ram()[0x0400], !0x01 & !0x10);
+        assert_eq!(sys.bus.ram()[0x0401], !0x08);
 
         sys.reset_joysticks();
         for _ in 0..100 {

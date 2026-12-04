@@ -64,6 +64,12 @@ pub struct ComplexInterfaceAdapter {
     flag_pin: bool,
 }
 
+impl Default for ComplexInterfaceAdapter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ComplexInterfaceAdapter {
     pub fn new() -> Self {
         Self {
@@ -1071,7 +1077,7 @@ mod tests {
     fn cra_bit_7_selects_60_hz() {
         // CRA bit 7: 1 = 50 Hz, 0 = 60 Hz
         let mut c = cia();
-        wr(&mut c, CRA, 0 & !CRA_CLOCK_FREQUENCY);
+        wr(&mut c, CRA, 0);
         wr(&mut c, TOD_10THS, 0x00); // start
         for _ in 0..5 {
             c.tod_pulse();

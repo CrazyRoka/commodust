@@ -119,11 +119,7 @@ fn typing_multiple_characters_and_shift_work() {
     }
 
     let ram = system.bus.ram();
-    assert_eq!(
-        ram[0x0400 + 6 * 40 + 0],
-        0x01,
-        "expected 'A' (screen code 1)"
-    );
+    assert_eq!(ram[0x0400 + 6 * 40], 0x01, "expected 'A' (screen code 1)");
     assert_eq!(
         ram[0x0400 + 6 * 40 + 1],
         0x28,

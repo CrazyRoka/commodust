@@ -121,6 +121,7 @@ struct SharedState {
     current_fps: f32,
     width: u32,
     height: u32,
+    frame_dirty: bool,
 }
 
 // Commands sent from UI -> Emulator Thread
@@ -147,6 +148,7 @@ struct EmulatorApp {
     selected_model: MachineModel,
     keyboard_mapper: KeyboardMapper,
     joystick_mode: JoystickMode,
+    frame_handle: iced_image::Handle,
 }
 
 #[derive(Debug, Clone)]
@@ -170,6 +172,7 @@ impl EmulatorApp {
             current_fps: 0.0,
             width: PAL_WIDTH as u32,
             height: PAL_HEIGHT as u32,
+            frame_dirty: false,
         }));
 
         // Spawn Emulator Thread
@@ -187,6 +190,11 @@ impl EmulatorApp {
                 selected_model: MachineModel::Pal,
                 keyboard_mapper: KeyboardMapper::new(),
                 joystick_mode: JoystickMode::Off,
+                frame_handle: iced_image::Handle::from_rgba(
+                    PAL_WIDTH as u32,
+                    PAL_HEIGHT as u32,
+                    vec![0; PAL_WIDTH * PAL_HEIGHT * 4],
+                ),
             },
             Command::none(),
         )
@@ -217,56 +225,58 @@ impl EmulatorApp {
                 };
             }
             Message::EventProcessed(iced::Event::Keyboard(event)) => match event {
-                keyboard::Event::KeyPressed { physical_key, .. } => {
-                    if let Physical::Code(code) = physical_key {
-                        if code == Code::F12 {
-                            self.unlimited_fps = !self.unlimited_fps;
-                            let _ = self.command_tx.send(EmuCommand::ToggleFpsLimit);
-                        } else if let (Some(port), Some(button)) =
-                            (self.joystick_mode.port(), map_joystick_button(code))
-                        {
-                            let _ = self
-                                .command_tx
-                                .send(EmuCommand::JoystickButton(port, button, true));
-                        } else {
-                            match self.keyboard_mapper.handle_key_pressed(code) {
-                                input::KeyboardEvent::None => {}
-                                input::KeyboardEvent::Restore => {
-                                    let _ = self.command_tx.send(EmuCommand::Restore(true));
-                                }
-                                input::KeyboardEvent::One(key) => {
-                                    let _ = self.command_tx.send(EmuCommand::KeyDown(key));
-                                }
-                                input::KeyboardEvent::Two(key1, key2) => {
-                                    let _ = self.command_tx.send(EmuCommand::KeyDown(key1));
-                                    let _ = self.command_tx.send(EmuCommand::KeyDown(key2));
-                                }
+                keyboard::Event::KeyPressed {
+                    physical_key: Physical::Code(code),
+                    ..
+                } => {
+                    if code == Code::F12 {
+                        self.unlimited_fps = !self.unlimited_fps;
+                        let _ = self.command_tx.send(EmuCommand::ToggleFpsLimit);
+                    } else if let (Some(port), Some(button)) =
+                        (self.joystick_mode.port(), map_joystick_button(code))
+                    {
+                        let _ = self
+                            .command_tx
+                            .send(EmuCommand::JoystickButton(port, button, true));
+                    } else {
+                        match self.keyboard_mapper.handle_key_pressed(code) {
+                            input::KeyboardEvent::None => {}
+                            input::KeyboardEvent::Restore => {
+                                let _ = self.command_tx.send(EmuCommand::Restore(true));
+                            }
+                            input::KeyboardEvent::One(key) => {
+                                let _ = self.command_tx.send(EmuCommand::KeyDown(key));
+                            }
+                            input::KeyboardEvent::Two(key1, key2) => {
+                                let _ = self.command_tx.send(EmuCommand::KeyDown(key1));
+                                let _ = self.command_tx.send(EmuCommand::KeyDown(key2));
                             }
                         }
                     }
                 }
-                keyboard::Event::KeyReleased { physical_key, .. } => {
-                    if let Physical::Code(code) = physical_key {
-                        if code == Code::F12 {
-                        } else if let (Some(port), Some(button)) =
-                            (self.joystick_mode.port(), map_joystick_button(code))
-                        {
-                            let _ = self
-                                .command_tx
-                                .send(EmuCommand::JoystickButton(port, button, false));
-                        } else {
-                            match self.keyboard_mapper.handle_key_released(code) {
-                                input::KeyboardEvent::None => {}
-                                input::KeyboardEvent::Restore => {
-                                    let _ = self.command_tx.send(EmuCommand::Restore(false));
-                                }
-                                input::KeyboardEvent::One(key) => {
-                                    let _ = self.command_tx.send(EmuCommand::KeyUp(key));
-                                }
-                                input::KeyboardEvent::Two(key1, key2) => {
-                                    let _ = self.command_tx.send(EmuCommand::KeyUp(key1));
-                                    let _ = self.command_tx.send(EmuCommand::KeyUp(key2));
-                                }
+                keyboard::Event::KeyReleased {
+                    physical_key: Physical::Code(code),
+                    ..
+                } => {
+                    if code == Code::F12 {
+                    } else if let (Some(port), Some(button)) =
+                        (self.joystick_mode.port(), map_joystick_button(code))
+                    {
+                        let _ = self
+                            .command_tx
+                            .send(EmuCommand::JoystickButton(port, button, false));
+                    } else {
+                        match self.keyboard_mapper.handle_key_released(code) {
+                            input::KeyboardEvent::None => {}
+                            input::KeyboardEvent::Restore => {
+                                let _ = self.command_tx.send(EmuCommand::Restore(false));
+                            }
+                            input::KeyboardEvent::One(key) => {
+                                let _ = self.command_tx.send(EmuCommand::KeyUp(key));
+                            }
+                            input::KeyboardEvent::Two(key1, key2) => {
+                                let _ = self.command_tx.send(EmuCommand::KeyUp(key1));
+                                let _ = self.command_tx.send(EmuCommand::KeyUp(key2));
                             }
                         }
                     }
@@ -293,6 +303,18 @@ impl EmulatorApp {
                 self.joystick_mode = joystick_mode.clone();
                 let _ = self.command_tx.send(EmuCommand::ResetJoysticks);
             }
+            Message::Tick => {
+                let mut state = self.shared_state.lock().unwrap();
+
+                if state.frame_dirty {
+                    state.frame_dirty = false;
+                    self.frame_handle = iced_image::Handle::from_rgba(
+                        state.width,
+                        state.height,
+                        state.frame_buffer.clone(),
+                    );
+                }
+            }
 
             _ => {}
         }
@@ -300,15 +322,7 @@ impl EmulatorApp {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let (current_fps, frame_data, width, height) = {
-            let state = self.shared_state.lock().unwrap();
-            (
-                state.current_fps,
-                state.frame_buffer.clone(),
-                state.width,
-                state.height,
-            )
-        };
+        let current_fps = self.shared_state.lock().unwrap().current_fps;
 
         // Sidebar Control Panel
         let sidebar = column![
@@ -359,10 +373,8 @@ impl EmulatorApp {
         .spacing(10);
 
         // Emulator Screen
-        let handle = iced_image::Handle::from_rgba(width, height, frame_data);
-
         let screen = container(
-            iced_image::Image::new(handle)
+            iced_image::Image::new(self.frame_handle.clone())
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .content_fit(ContentFit::Contain)
@@ -394,16 +406,15 @@ fn run_emulator_thread(
     let mut model = MachineModel::Pal;
     let mut system = System::new(VideoStandard::Pal);
 
-    if let Some(path) = std::env::args().nth(1) {
-        if let Ok(bytes) = std::fs::read(&path) {
-            if let Ok(prg) = Prg::from_bytes(&bytes) {
-                // Wait 2.5 seconds for Kernal to boot before injecting
-                for _ in 0..(312 * 63 * 125) {
-                    system.tick();
-                }
-                system.load_prg(&prg, true);
-            }
+    if let Some(path) = std::env::args().nth(1)
+        && let Ok(bytes) = std::fs::read(&path)
+        && let Ok(prg) = Prg::from_bytes(&bytes)
+    {
+        // Wait 2.5 seconds for Kernal to boot before injecting
+        for _ in 0..(312 * 63 * 125) {
+            system.tick();
         }
+        system.load_prg(&prg, true);
     }
 
     let mut unlimited_fps = false;
@@ -422,10 +433,10 @@ fn run_emulator_thread(
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
                 EmuCommand::LoadPrg(path) => {
-                    if let Ok(bytes) = std::fs::read(&path) {
-                        if let Ok(prg) = Prg::from_bytes(&bytes) {
-                            system.load_prg(&prg, true);
-                        }
+                    if let Ok(bytes) = std::fs::read(&path)
+                        && let Ok(prg) = Prg::from_bytes(&bytes)
+                    {
+                        system.load_prg(&prg, true);
                     }
                 }
                 EmuCommand::Restart => {
@@ -486,17 +497,18 @@ fn run_emulator_thread(
         // ---------------------------------------------------------------------
         // Convert VIC-II Color Indices to RGBA8 Framebuffer
         // ---------------------------------------------------------------------
-        {
+        let mut state = shared_state.lock().unwrap();
+        if !unlimited_fps || !state.frame_dirty {
             let (width, height) = match model {
                 MachineModel::Pal => (PAL_WIDTH as u32, PAL_HEIGHT as u32),
                 MachineModel::Ntsc => (NTSC_WIDTH as u32, NTSC_HEIGHT as u32),
             };
 
             let vic_buffer = system.bus.vic().framebuffer();
-            let mut state = shared_state.lock().unwrap();
 
             state.width = width;
             state.height = height;
+            state.frame_dirty = true;
 
             // Re-allocate only if dimensions changed (e.g. PAL <-> NTSC)
             let required_len = vic_buffer.len() * 4;
@@ -517,16 +529,15 @@ fn run_emulator_thread(
         let elapsed = last_fps_update.elapsed();
         if elapsed.as_secs_f32() >= 0.5 {
             let fps = frame_count as f32 / elapsed.as_secs_f32();
-            shared_state.lock().unwrap().current_fps = fps;
+            state.current_fps = fps;
             frame_count = 0;
             last_fps_update = Instant::now();
         }
+        drop(state);
 
         // Throttle to 50Hz (PAL: 20ms) or 60Hz (NTSC: 16.6ms)
-        if !unlimited_fps {
-            if let Some(duration) = pacer.next_sleep(Instant::now()) {
-                std::thread::sleep(duration);
-            }
+        if !unlimited_fps && let Some(duration) = pacer.next_sleep(Instant::now()) {
+            std::thread::sleep(duration);
         }
     }
 }

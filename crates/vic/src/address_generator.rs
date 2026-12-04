@@ -433,7 +433,7 @@ mod tests {
             let rom_bank = bank == 0 || bank == 2;
 
             for addr in [0x0FFFu16, 0x1000, 0x1800, 0x1FFF, 0x2000] {
-                let in_window = addr >= 0x1000 && addr <= 0x1FFF;
+                let in_window = (0x1000..=0x1FFF).contains(&addr);
                 let is_rom = matches!(generator.convert_address(addr), Address::CharacterRom(_));
                 assert_eq!(
                     is_rom,
@@ -809,7 +809,7 @@ mod tests {
         let mut generator = AddressGenerator::new();
 
         generator.set_bank(0);
-        assert_eq!(generator.convert_address(0 * 64), Address::Ram(0x0000));
+        assert_eq!(generator.convert_address(0), Address::Ram(0x0000));
         assert_eq!(generator.convert_address(63 * 64), Address::Ram(0x0FC0));
         assert_eq!(
             generator.convert_address(64 * 64),
@@ -827,7 +827,7 @@ mod tests {
             generator.convert_address(64 * 64),
             Address::CharacterRom(0x0000)
         );
-        assert_eq!(generator.convert_address(0 * 64), Address::Ram(0x8000));
+        assert_eq!(generator.convert_address(0), Address::Ram(0x8000));
 
         generator.set_bank(1);
         assert_eq!(generator.convert_address(64 * 64), Address::Ram(0x5000));

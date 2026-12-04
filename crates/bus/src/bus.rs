@@ -1,5 +1,3 @@
-use std::cell::RefCell;
-
 use cia::ComplexInterfaceAdapter;
 use keyboard::Keyboard;
 use vic::{VicII, VideoStandard};
@@ -37,8 +35,8 @@ pub struct Bus {
     rom: [u8; ROM_SIZE],
     data_direction_register: u8,
     data_port: u8,
-    cia1: RefCell<ComplexInterfaceAdapter>,
-    cia2: RefCell<ComplexInterfaceAdapter>,
+    cia1: ComplexInterfaceAdapter,
+    cia2: ComplexInterfaceAdapter,
     color_ram: [u8; COLOR_RAM_SIZE],
     vic: VicII,
     keyboard: Keyboard,
@@ -72,8 +70,8 @@ impl Bus {
             rom: new_rom,
             data_direction_register: 0b11101111,
             data_port: 0b00110111,
-            cia1: RefCell::new(ComplexInterfaceAdapter::new()),
-            cia2: RefCell::new(ComplexInterfaceAdapter::new()),
+            cia1: ComplexInterfaceAdapter::new(),
+            cia2: ComplexInterfaceAdapter::new(),
             color_ram: [0; COLOR_RAM_SIZE],
             vic: VicII::new(standard),
             keyboard: Keyboard::new(),
@@ -108,7 +106,7 @@ impl Bus {
         }
     }
 
-    pub fn read(&self, addr: u16) -> u8 {
+    pub fn read(&mut self, addr: u16) -> u8 {
         match addr {
             0x0000 => self.data_direction_register,
             0x0001 => self.read_data_port(),
@@ -126,15 +124,17 @@ impl Bus {
         }
     }
 
-    fn read_io(&self, addr: u16) -> u8 {
+    fn read_io(&mut self, addr: u16) -> u8 {
         match addr {
             0xD000..=0xD3FF => self.vic.read((addr & 0x3F) as u8),
             0xD800..=0xDBFF => self.color_ram_read(addr - 0xD800),
             0xDC00..=0xDCFF => {
-                self.handle_input();
-                self.cia1.borrow_mut().read((addr & 0x0F) as u8)
+                if addr & 0x0F <= 1 {
+                    self.handle_input();
+                }
+                self.cia1.read((addr & 0x0F) as u8)
             }
-            0xDD00..=0xDDFF => self.cia2.borrow_mut().read((addr & 0x0F) as u8),
+            0xDD00..=0xDDFF => self.cia2.read((addr & 0x0F) as u8),
             _ => 0xFF,
         }
     }
@@ -143,8 +143,8 @@ impl Bus {
         match addr {
             0xD000..=0xD3FF => self.vic.write((addr & 0x3F) as u8, value),
             0xD800..=0xDBFF => self.color_ram_write(addr - 0xD800, value),
-            0xDC00..=0xDCFF => self.cia1.borrow_mut().write((addr & 0x0F) as u8, value),
-            0xDD00..=0xDDFF => self.cia2.borrow_mut().write((addr & 0x0F) as u8, value),
+            0xDC00..=0xDCFF => self.cia1.write((addr & 0x0F) as u8, value),
+            0xDD00..=0xDDFF => self.cia2.write((addr & 0x0F) as u8, value),
             _ => {}
         }
     }
@@ -152,31 +152,31 @@ impl Bus {
     /// Advances both CIAs by one φ2 clock cycle.
     pub fn tick(&mut self) {
         self.vic.tick(
-            (!self.cia2.borrow().port_a_driven()) & 0x03,
+            (!self.cia2.port_a_driven()) & 0x03,
             &self.ram,
             &self.rom[CHAR_ROM_OFFSET..CHAR_ROM_OFFSET + CHAR_ROM_SIZE],
             &self.color_ram,
         );
 
-        self.cia1.borrow_mut().tick();
-        self.cia2.borrow_mut().tick();
+        self.cia1.tick();
+        self.cia2.tick();
 
         self.tod_accum += self.tod_hz;
         if self.tod_accum >= self.cpu_hz {
             self.tod_accum -= self.cpu_hz;
-            self.cia1.borrow_mut().tod_pulse();
-            self.cia2.borrow_mut().tod_pulse();
+            self.cia1.tod_pulse();
+            self.cia2.tod_pulse();
         }
     }
 
     /// True if CIA #1 is asserting IRQ.
     pub fn irq(&self) -> bool {
-        self.cia1.borrow().irq() || self.vic.irq()
+        self.cia1.irq() || self.vic.irq()
     }
 
     /// True if CIA #2 is asserting NMI.
     pub fn nmi(&self) -> bool {
-        self.cia2.borrow().irq() || self.restore
+        self.cia2.irq() || self.restore
     }
 
     pub fn set_restore(&mut self, pressed: bool) {
@@ -230,14 +230,14 @@ impl Bus {
         self.joystick2.reset();
     }
 
-    fn handle_input(&self) {
-        let driven_columns = self.cia1.borrow().port_b_driven() & self.joystick1.state();
+    fn handle_input(&mut self) {
+        let driven_columns = self.cia1.port_b_driven() & self.joystick1.state();
         let row_pins = self.keyboard.scan_rows(driven_columns) & self.joystick2.state();
-        self.cia1.borrow_mut().set_port_a_pins(row_pins);
+        self.cia1.set_port_a_pins(row_pins);
 
-        let driven_rows = self.cia1.borrow().port_a_driven() & self.joystick2.state();
+        let driven_rows = self.cia1.port_a_driven() & self.joystick2.state();
         let col_pins = self.keyboard.scan_columns(driven_rows) & self.joystick1.state();
-        self.cia1.borrow_mut().set_port_b_pins(col_pins);
+        self.cia1.set_port_b_pins(col_pins);
     }
 }
 
@@ -286,8 +286,8 @@ mod tests {
     #[test]
     fn test_bus_new_creation_successful() {
         let mut rom = [0; ROM_SIZE];
-        for i in 0..ROM_SIZE {
-            rom[i] = (i & 0xFF) as u8;
+        for (i, r) in rom.iter_mut().enumerate() {
+            *r = (i & 0xFF) as u8;
         }
         let bus = Bus::new(&rom, VideoStandard::Pal);
 
@@ -342,7 +342,7 @@ mod tests {
     #[test]
     fn test_default_banking_basic_rom_visible() {
         // Mode 31: LORAM=1, HIRAM=1, CHAREN=1
-        let bus = make_test_bus();
+        let mut bus = make_test_bus();
         // Default is already mode 31
 
         // $A000 should read BASIC ROM
@@ -615,7 +615,7 @@ mod tests {
 
     #[test]
     fn test_io_port_read_ddr() {
-        let bus = make_test_bus();
+        let mut bus = make_test_bus();
         // $00 reads the DDR register, not RAM
         assert_eq!(bus.read(0x0000), 0xEF); // default DDR = $EF
     }
@@ -645,7 +645,7 @@ mod tests {
 
     #[test]
     fn test_io_port_read_data_port_default() {
-        let bus = make_test_bus();
+        let mut bus = make_test_bus();
         // $01 reads data port. Default = $37.
         // Bit 4 (cassette switch) = 1 (no button pressed).
         assert_eq!(bus.read(0x0001), 0x37);
@@ -762,7 +762,8 @@ mod tests {
 
         // Set raster compare to line 1 and enable mask
         bus.write(0xD012, 1);
-        bus.write(0xD011, bus.read(0xD011) & !0x80);
+        let value = bus.read(0xD011) & !0x80;
+        bus.write(0xD011, value);
 
         // enable raster IRQ mask
         bus.write(0xD01A, 0x01);
@@ -1172,7 +1173,7 @@ mod tests {
 
     #[test]
     fn test_hardware_vectors_visible_with_kernal_rom() {
-        let bus = make_test_bus();
+        let mut bus = make_test_bus();
         // Default: Kernal ROM at $E000–$FFFF
 
         // Vectors are at $FFFA–$FFFF (last 6 bytes of Kernal ROM)
@@ -1779,7 +1780,7 @@ mod tests {
                 bus.set_joystick_button(JoystickPort::Port2, button, true);
                 assert_eq!(
                     bus.read(0xDC00),
-                    0xFF & !bit,
+                    !bit,
                     "Port 2 {button:?} must pull bit 0x{bit:02X} low on $DC00 (DDRA=${ddra:02X})"
                 );
                 assert_eq!(
@@ -1813,7 +1814,7 @@ mod tests {
                 bus.set_joystick_button(JoystickPort::Port1, button, true);
                 assert_eq!(
                     bus.read(0xDC01),
-                    0xFF & !bit,
+                    !bit,
                     "Port 1 {button:?} must pull bit 0x{bit:02X} low on $DC01 (DDRB=${ddrb:02X})"
                 );
                 assert_eq!(
@@ -1855,11 +1856,11 @@ mod tests {
         bus.set_joystick_button(JoystickPort::Port1, JoystickButton::Up, true);
 
         // Both Col 4 (Space, 0x10) and Bit 0 (Joy1 Up, 0x01) must be low simultaneously.
-        assert_eq!(bus.read(0xDC01), 0xFF & !0x10 & !0x01);
+        assert_eq!(bus.read(0xDC01), !0x10 & !0x01);
 
         // Releasing Space keeps Joy1 Up low.
         bus.keyboard_mut().release_key(&C64Key::Space);
-        assert_eq!(bus.read(0xDC01), 0xFF & !0x01);
+        assert_eq!(bus.read(0xDC01), !0x01);
     }
 
     #[test]

@@ -1,9 +1,13 @@
-use std::collections::HashSet;
-
 use crate::C64Key;
 
 pub struct Keyboard {
-    pressed_keys: HashSet<C64Key>,
+    pressed_keys: [u8; 8],
+}
+
+impl Default for Keyboard {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Keyboard {
@@ -14,32 +18,30 @@ impl Keyboard {
     }
 
     pub fn press_key(&mut self, key: &C64Key) {
-        self.pressed_keys.insert(key.clone());
+        let idx = *key as usize;
+        self.pressed_keys[idx >> 3] |= 1 << (idx & 7);
     }
 
     pub fn release_key(&mut self, key: &C64Key) {
-        self.pressed_keys.remove(key);
+        let idx = *key as usize;
+        self.pressed_keys[idx >> 3] &= !(1 << (idx & 7));
     }
 
     pub fn reset(&mut self) {
-        self.pressed_keys.clear();
+        self.pressed_keys.fill(0);
     }
 
     pub fn is_pressed(&self, key: &C64Key) -> bool {
-        self.pressed_keys.contains(&key)
+        let idx = *key as usize;
+        self.pressed_keys[idx >> 3] & (1 << (idx & 7)) != 0
     }
 
     pub fn scan_rows(&self, columns: u8) -> u8 {
         let mut result = 0xFF;
-        for column in 0..8 {
-            if (1 << column) & columns != 0 {
-                continue;
-            }
-
-            for (row, keys) in C64Key::ALL_ROWS.iter().enumerate() {
-                if self.is_pressed(&keys[column]) {
-                    result &= !(1 << row);
-                }
+        let active_cols = !columns;
+        for row in 0..8 {
+            if self.pressed_keys[row] & active_cols != 0 {
+                result &= !(1 << row);
             }
         }
 
@@ -53,11 +55,7 @@ impl Keyboard {
                 continue;
             }
 
-            for (column, key) in C64Key::ALL_ROWS[row].iter().enumerate() {
-                if self.is_pressed(key) {
-                    result &= !(1 << column);
-                }
-            }
+            result &= !self.pressed_keys[row];
         }
 
         result
@@ -67,6 +65,7 @@ impl Keyboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     // =====================================================================
     // CONTRACT — the behaviour pinned down by these tests.
@@ -930,7 +929,7 @@ mod tests {
 
     #[test]
     fn fuzz_random_key_sets_agree_with_reference_model() {
-        let mut rng = Rng(0x0C64_C0DE_C64);
+        let mut rng = Rng(0x0C64C0DEC64);
 
         for _ in 0..500 {
             let target = rng.below(10) as usize; // 0..=9 keys
